@@ -738,7 +738,8 @@ class EnteroScopeOrchestrator:
     def run_module_in_temp(self, module_name: str, fasta_files: List[Path],
                            cmd_builder, output_subdir_name: Optional[str] = None,
                            ignore_patterns: Optional[List[str]] = None,
-                           collect_from: Optional[Path] = None) -> bool:
+                           collect_from: Optional[Path] = None,
+                           extra_resources: Optional[List[Tuple[Path, str]]] = None) -> bool:
         """
         Run a module inside an isolated temp directory.
 
@@ -753,6 +754,11 @@ class EnteroScopeOrchestrator:
         ignore_patterns    : optional ignore list for shutil.copytree
         collect_from       : subdir *within* module_temp where outputs live
                              (default: module_temp root)
+        extra_resources    : optional list of (src_dir, rel_dst) — additional
+                             directories copied into module_temp after the
+                             module tree is copied. Used by run_mge to inject
+                             the resolved mobileOG-db from either the module
+                             dir (writable env) or ~/.local/share (read-only).
         """
         module_orig = self.get_module_path(module_name)
         if not module_orig.exists():
@@ -769,6 +775,26 @@ class EnteroScopeOrchestrator:
                 'results', '*_results',
             ]))
             shutil.copytree(module_orig, module_temp, dirs_exist_ok=True, ignore=ignore)
+
+            # Copy extra resources (e.g., MGE DB from user-local path)
+            if extra_resources:
+                for src_dir, rel_dst in extra_resources:
+                    src_path = Path(src_dir)
+                    if not src_path.exists():
+                        if self.logger:
+                            self.logger.warning(
+                                f"extra_resource missing: {src_path}"
+                            )
+                        continue
+                    target = module_temp / rel_dst
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    if target.exists():
+                        shutil.rmtree(target)
+                    shutil.copytree(src_path, target)
+                    if self.logger:
+                        self.logger.info(
+                            f"Copied extra resource: {src_path.name} → {rel_dst}"
+                        )
 
             for f in fasta_files:
                 shutil.copy2(f, module_temp / f.name)
@@ -971,9 +997,25 @@ class EnteroScopeOrchestrator:
         if not script:
             self.print_error("mge_module script not found")
             return False
+
         db_dir = self.get_mge_db_dir()
-        # mobileOG-db subdir expected relative to module dir; find the active db
         db_leaf = self._resolve_mge_db_leaf(db_dir)
+
+        # Extract the beatrix folder name (e.g. "beatrix-1-6_v1_all")
+        beatrix_name = db_leaf.split("/")[-1]
+        beatrix_src = db_dir / beatrix_name
+
+        extra_resources = []
+        if beatrix_src.exists():
+            # Source the DB explicitly from wherever get_mge_db_dir() found it.
+            # Works whether that's the module dir (writable) or
+            # ~/.local/share/enteroscope/mge_module (read-only).
+            extra_resources.append((beatrix_src, db_leaf))
+        else:
+            self.print_warning(
+                f"mobileOG-db not found at {beatrix_src}. "
+                "Run `enteroscope --pull-mge-db` first."
+            )
 
         def build(module_temp, pattern):
             pat = pattern.strip('"')
@@ -984,7 +1026,9 @@ class EnteroScopeOrchestrator:
             "mge_module", fasta_files, build,
             collect_from=DIR_MGE,
             ignore_patterns=['__pycache__', '*.pyc', '*.fna', '*.fasta',
-                             DIR_MGE, 'annotations', 'test_hits.tsv'],
+                             DIR_MGE, 'annotations', 'test_hits.tsv',
+                             'mobileOG-db'],  # skip packaged DB — inject our own
+            extra_resources=extra_resources,
         )
 
     def _resolve_mge_db_leaf(self, db_dir: Path) -> str:
