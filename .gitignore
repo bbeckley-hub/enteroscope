@@ -23,7 +23,6 @@ build/
 dist/
 *.egg-info/
 enteroscope/modules/amr_module/data/
-.dockerignore
 GCA_015910345.1.fna
 GCA_058354775.1.fna
 enteroscope/modules/mlst_module/db/

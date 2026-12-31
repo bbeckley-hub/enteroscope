@@ -1,0 +1,40 @@
+# --- Test / sample FASTA files at the repo root -------------------------------
+/GCA_*.fna
+/GCA_*.fasta
+/GCA_*.fna.gz
+/GCA_*.fasta.gz
+
+# --- Results & report artifacts (never bake into the image) -------------------
+Results/
+results/
+M/
+STAPHSCOPE_ULTIMATE_*/
+ENTEROSCOPE_ULTIMATE_*/
+STAPHSCOPE_VISUALIZATIONS/
+ENTEROSCOPE_VISUALIZATIONS/
+*.log
+
+# HTML is excluded EXCEPT the docs site
+*.html
+!docs/**/*.html
+
+# --- Python build / cache -----------------------------------------------------
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+*.egg
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+
+# --- VCS / editor noise -------------------------------------------------------
+.git/
+.gitignore
+*.bak*
+*.swp
+*~
+.DS_Store
+
+
