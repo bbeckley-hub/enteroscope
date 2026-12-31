@@ -3,9 +3,9 @@ __pycache__/
 *.py[cod]
 *.so
 
-# Large data directories – don't commit these!
-enteroscope/modules/amr_module/data/   # if also large 
-
+# Large data directories
+enteroscope/modules/amr_module/data/  
+enteroscope/modules/mlst_module/db/blast/
 # Logs, temp, OS
 *.log
 *.tmp
@@ -22,5 +22,12 @@ venv/
 build/
 dist/
 *.egg-info/
-Dockerfile
 enteroscope/modules/amr_module/data/
+.dockerignore
+GCA_015910345.1.fna
+GCA_058354775.1.fna
+enteroscope/modules/mlst_module/db/
+enteroscope/modules/mlst_module/perl5/
+enteroscope/modules/mlst_module/bin/
+Resultsaaa/
+enteroscope/modules/mge_module/mobileOG-db

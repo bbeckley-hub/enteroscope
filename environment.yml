@@ -2,15 +2,20 @@ name: enteroscope
 channels:
   - conda-forge
   - bioconda
-  - defaults
 dependencies:
-  - python>=3.9
+  - pip
+  - setuptools
+  - wheel          
+  - python>=3.8
   - pandas>=1.5.0
-  - biopython>=1.85
+  - biopython>=1.80
   - psutil>=5.9.0
-  - requests>=2.28.0  
+  - requests>=2.28.0
   - tqdm>=4.64.0
   - click>=8.0.0
+  - mlstdb>=1.3.0
+  - diamond>=2.1.10
+  - prodigal>=2.6.3
   - beautifulsoup4>=4.11.0
   - lxml>=4.9.0
   - matplotlib>=3.5.0
@@ -18,10 +23,10 @@ dependencies:
   - scipy>=1.10.1
   - plotly>=5.10.0
   - abricate>=1.2.0
+  - fastani>=1.3.0
   - perl
   - any2fasta
   - blast>=2.13.0
-  # Perl dependencies
   - perl-moo
   - perl-list-moreutils
   - perl-json
@@ -31,5 +36,4 @@ dependencies:
   - perl-getopt-long
   - perl-file-which
   - pip
-  - pip:
-    - -e .
+

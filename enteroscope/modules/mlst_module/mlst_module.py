@@ -1,999 +1,772 @@
 #!/usr/bin/env python3
 """
-MLST Module for EnteroScope - Focused on Enterobacter cloacae Complex (ECC)
-Author: Brown Beckley <brownbeckley94@gmail.com>
-GitHub: https://github.com/bbeckley-hub/enteroscope
-Affiliation: University of Ghana Medical School - Department of Medical Biochemistry
-Date: 2026
+Enteroscope MLST Module - sequence type assignment with HTML reports.
+
+Per-sample output (1 file each):
+    <sample>/mlst_report.html
+
+Batch-level outputs:
+    mlst_summary.tsv
+    mlst_summary.html
+    mlst_summary.json
+
+Plain and gzip-compressed (.gz) input files are supported; compressed files
+are decompressed to temporary storage before analysis.
 """
 
-import os
-import sys
-import json
-import glob
 import argparse
+import atexit
+import glob
+import gzip
+import json
+import os
+import shutil
 import subprocess
-import random
-from pathlib import Path
-from typing import Dict, List, Optional
-import pandas as pd
+import sys
+import tempfile
 from datetime import datetime
+from pathlib import Path
+from typing import Dict, List
 
-class ModularMLSTAnalyzer:
+DEFAULT_SCHEME = "ecloacae"
+INVALID_ST_VALUES = {"", "-", "ND", "UNKNOWN"}
+
+
+class EnteroscopeMLSTAnalyzer:
+    """Assign sequence types from FASTA assemblies using the CGE mlst tool."""
+
     def __init__(self, database_dir: Path, script_dir: Path):
+        """Initialize the analyzer.
+
+        Args:
+            database_dir: Directory containing blast/ and pubmlst/ scheme data.
+                Can be overridden with the ENTEROSCOPE_MLST_DB environment variable.
+            script_dir: Directory containing the 'mlst' executable script.
+        """
+        env_db = os.environ.get("ENTEROSCOPE_MLST_DB")
+        if env_db:
+            database_dir = Path(env_db)
         self.database_dir = database_dir
         self.script_dir = script_dir
         self.mlst_bin = script_dir / "mlst"
-        
-        # Science quotes for rotation
-        self.science_quotes = [
-            {"text": "The important thing is not to stop questioning. Curiosity has its own reason for existing.", "author": "Albert Einstein"},
-            {"text": "Science is not only a disciple of reason but also one of romance and passion.", "author": "Stephen Hawking"},
-            {"text": "Somewhere, something incredible is waiting to be known.", "author": "Carl Sagan"},
-            {"text": "The good thing about science is that it's true whether or not you believe in it.", "author": "Neil deGrasse Tyson"},
-            {"text": "In science, there are no shortcuts to truth.", "author": "Karl Popper"},
-            {"text": "Science knows no country, because knowledge belongs to humanity.", "author": "Louis Pasteur"},
-            {"text": "The science of today is the technology of tomorrow.", "author": "Edward Teller"},
-            {"text": "Nothing in life is to be feared, it is only to be understood.", "author": "Marie Curie"},
-            {"text": "Research is what I'm doing when I don't know what I'm doing.", "author": "Wernher von Braun"},
-            {"text": "The universe is not required to be in perfect harmony with human ambition.", "author": "Carl Sagan"},
-            {"text": "EnteroScope represents the convergence of genomic surveillance and clinical diagnostics for Enterobacter cloacae complex.", "author": "Brown Beckley"},
-            {"text": "In the battle against antimicrobial resistance, EnteroScope reveals the genetic blueprints of resistant Enterobacter strains.", "author": "Brown Beckley"},
-            {"text": "EnteroScope bridges the gap between sequencing data and public health action for ECC.", "author": "Brown Beckley"},
-            {"text": "Through EnteroScope, we turn complexity into clear reports, empowering clinicians and researchers.", "author": "Brown Beckley"},
-            {"text": "EnteroScope makes advanced MLST typing for Enterobacter cloacae complex accessible to all.", "author": "Brown Beckley"}
-        ]
-    
-    def get_random_quote(self):
-        """Get a random science quote"""
-        return random.choice(self.science_quotes)
-    
+        self._temp_files: List[str] = []
+        atexit.register(self._cleanup_temp_files)
+
+    @staticmethod
+    def _sample_stem(filename: str) -> str:
+        """Return the sample name without compression or FASTA extensions."""
+        name = filename[:-3] if filename.endswith(".gz") else filename
+        return Path(name).stem
+
+    @staticmethod
+    def _st_display(result: Dict) -> str:
+        """Return 'ST<number>' for a passed assignment, otherwise 'ND'."""
+        if result.get("status") == "Pass":
+            return f"ST{result.get('st', 'ND')}"
+        return "ND"
+
+    def _decompress_gzip(self, gz_path: str) -> str:
+        """Decompress a .gz file into a temporary plain-text file and return its path."""
+        fd, tmp_path = tempfile.mkstemp(suffix=Path(gz_path).stem)
+        with gzip.open(gz_path, "rt") as src, os.fdopen(fd, "wt") as dst:
+            shutil.copyfileobj(src, dst)
+        self._temp_files.append(tmp_path)
+        return tmp_path
+
+    def _release_temp_file(self, tmp_path: str) -> None:
+        """Delete a temporary file and forget it."""
+        if tmp_path in self._temp_files:
+            self._temp_files.remove(tmp_path)
+        try:
+            os.remove(tmp_path)
+        except OSError:
+            pass
+
+    def _cleanup_temp_files(self) -> None:
+        """Remove all remaining temporary files at process exit."""
+        for tmp_path in list(self._temp_files):
+            self._release_temp_file(tmp_path)
+
     def find_fasta_files(self, input_path: str) -> List[Path]:
-        """Find all FASTA files using glob patterns"""
+        """Return a sorted list of unique sequence files matching the input path."""
         if os.path.isfile(input_path):
             return [Path(input_path)]
-        
-        fasta_patterns = [
+
+        patterns = [
             input_path,
             f"{input_path}/*.fna", f"{input_path}/*.fasta",
             f"{input_path}/*.fa", f"{input_path}/*.fn",
             f"{input_path}/*.fna.gz", f"{input_path}/*.fasta.gz",
-            f"{input_path}/*.fa.gz", f"{input_path}/*.gb",
-            f"{input_path}/*.gbk", f"{input_path}/*.gbff"
+            f"{input_path}/*.fa.gz",
         ]
-        
-        fasta_files = []
-        for pattern in fasta_patterns:
-            matched_files = glob.glob(pattern)
-            for file_path in matched_files:
-                path = Path(file_path)
+
+        files = []
+        for pat in patterns:
+            for fname in glob.glob(pat):
+                path = Path(fname)
                 if path.is_file():
-                    fasta_files.append(path)
-        
-        return sorted(list(set(fasta_files)))
+                    files.append(path)
+        return sorted(set(files))
 
-    def run_mlst_single(self, input_file: Path, output_dir: Path, scheme: str = "ecloacae") -> Dict:
-        """Run MLST analysis for a single file using E. cloacae scheme"""
-        print(f"🔬 Processing: {input_file.name}")
-        
-        # Create sample-specific output directory
-        sample_output_dir = output_dir / input_file.stem
-        sample_output_dir.mkdir(parents=True, exist_ok=True)
-        
-        # Save raw MLST output first
-        raw_output_file = sample_output_dir / "mlst_raw_output.txt"
-        
-        # Run MLST command
-        mlst_cmd = [
-            "perl", str(self.mlst_bin),
-            str(input_file),
-            "--scheme", scheme,
-            "--csv",
-            "--nopath"
-        ]
-        
+    def run_mlst_single(self, input_file: Path, output_dir: Path,
+                        scheme: str = DEFAULT_SCHEME) -> Dict:
+        """Run MLST on a single file and write the per-sample HTML report."""
+        print(f"Processing: {input_file.name}")
+        sample_out = output_dir / self._sample_stem(input_file.name)
+        sample_out.mkdir(parents=True, exist_ok=True)
+
+        tmp_input = None
         try:
-            # Run and capture output
-            result = subprocess.run(mlst_cmd, capture_output=True, text=True, check=True)
-            
-            # Save raw output
-            with open(raw_output_file, 'w') as f:
-                f.write("STDOUT:\n")
-                f.write(result.stdout)
-                f.write("\nSTDERR:\n")
-                f.write(result.stderr)
-            
-            print(f"Raw MLST output: {result.stdout.strip()}")
-            
-            # Parse the CSV output
-            mlst_results = self.parse_mlst_csv(result.stdout, input_file.name)
-            
-            # Add identity and coverage information (no lineage database)
-            mlst_results.update(self.get_identity_coverage(mlst_results.get('st', 'ND')))
-            
-            # Generate output files
-            self.generate_output_files(mlst_results, sample_output_dir)
-            
-            print(f"✅ Completed: {input_file.name} -> ST{mlst_results.get('st', 'ND')}")
-            return mlst_results
-            
-        except subprocess.CalledProcessError as e:
-            print(f"❌ MLST failed for {input_file.name}")
-            error_result = self.get_fallback_results(input_file.name)
-            self.generate_output_files(error_result, sample_output_dir)
-            return error_result
+            if input_file.name.endswith(".gz"):
+                tmp_input = self._decompress_gzip(str(input_file))
+                analysis_input = tmp_input
+            else:
+                analysis_input = str(input_file)
 
-    def parse_mlst_csv(self, stdout: str, sample_name: str) -> Dict:
-        """Parse MLST CSV output - comma-separated format from mlst Perl script"""
-        print(f"Parsing CSV output for {sample_name}")
-        
-        lines = stdout.strip().split('\n')
-        if not lines:
-            return self.get_empty_results(sample_name)
-        
-        # Find the result line (usually the last line with data)
+            cmd = [
+                "perl", str(self.mlst_bin),
+                analysis_input,
+                "--scheme", scheme,
+                "--csv",
+                "--nopath",
+            ]
+
+            env = os.environ.copy()
+            env["MLST_DATADIR"] = str(self.database_dir)
+
+            result = subprocess.run(cmd, capture_output=True, text=True, check=True, env=env)
+            mlst_results = self.parse_mlst_csv(result.stdout, input_file.name, scheme)
+            self.generate_output_files(mlst_results, sample_out)
+
+            print(f"Completed: {input_file.name} -> "
+                  f"{self._st_display(mlst_results)} ({mlst_results['status']})")
+            return mlst_results
+
+        except (subprocess.CalledProcessError, FileNotFoundError, OSError) as e:
+            print(f"MLST failed for {input_file.name}: {e}")
+            error_result = self.get_fallback_results(input_file.name, scheme, str(e))
+            self.generate_output_files(error_result, sample_out)
+            return error_result
+        finally:
+            if tmp_input:
+                self._release_temp_file(tmp_input)
+
+    def parse_mlst_csv(self, stdout: str, sample_name: str,
+                       scheme: str = DEFAULT_SCHEME) -> Dict:
+        """Parse the comma-separated mlst output into a result dictionary.
+
+        The assignment status is 'Pass' when a valid sequence type is reported
+        and 'Failed' otherwise.
+        """
+        lines = [line for line in stdout.strip().split("\n") if line.strip()]
         result_line = None
         for line in reversed(lines):
-            if line.strip() and ',' in line and not line.startswith('['):
+            if "," in line and not line.startswith("["):
                 result_line = line.strip()
                 break
-        
+
         if not result_line:
-            return self.get_empty_results(sample_name)
-        
-        print(f"CSV result line: {result_line}")
-        
-        # Split by COMMA
-        parts = result_line.split(',')
-        print(f"CSV parts: {parts}")
-        
+            return self.get_empty_results(sample_name, scheme)
+
+        parts = result_line.split(",")
         if len(parts) < 3:
-            return self.get_empty_results(sample_name)
-        
-        # Extract components - format: filename,scheme,ST,allele1,allele2,...
-        filename = parts[0]
-        scheme = parts[1]
-        st = parts[2]
-        
-        # Extract alleles from remaining parts
-        alleles = {}
-        allele_parts = []
-        
-        for i in range(3, len(parts)):
-            allele_str = parts[i]
-            if '(' in allele_str and ')' in allele_str:
-                gene = allele_str.split('(')[0]
-                allele = allele_str.split('(')[1].rstrip(')')
+            return self.get_empty_results(sample_name, scheme)
+
+        st = parts[2].strip()
+        alleles: Dict[str, str] = {}
+        ordered_alleles: List[str] = []
+        for allele_str in parts[3:]:
+            if "(" in allele_str and ")" in allele_str:
+                gene = allele_str.split("(")[0].strip()
+                allele = allele_str.split("(")[1].rstrip(")").strip()
                 alleles[gene] = allele
-                allele_parts.append(f"{gene}({allele})")
-        
-        allele_profile = '-'.join(allele_parts) if allele_parts else ""
-        
+                ordered_alleles.append(allele)
+
+        passed = st not in INVALID_ST_VALUES
+
         return {
             "sample": sample_name,
-            "st": st,
+            "st": st if passed else "ND",
             "scheme": scheme,
             "alleles": alleles,
-            "allele_profile": allele_profile,
-            "confidence": "HIGH" if st and st != '-' and st != 'ND' else "LOW",
-            "mlst_assigned": True if st and st != '-' and st != 'ND' else False
+            "allele_profile": "-".join(ordered_alleles),
+            "status": "Pass" if passed else "Failed",
         }
 
-    def get_identity_coverage(self, st: str) -> Dict:
-        """Get identity and coverage information based on MLST assignment"""
-        if st and st != '-' and st != 'ND' and st != 'UNKNOWN':
-            return {
-                "identity": "100%",
-                "coverage": "100%",
-                "mlst_status": "Assigned",
-                "quality_metrics": {
-                    "assembly_quality": "High Quality",
-                    "allele_completeness": "Complete",
-                    "database_match": "Perfect Match"
-                }
-            }
-        else:
-            return {
-                "identity": "Not Assigned",
-                "coverage": "Not Assigned",
-                "mlst_status": "Not Assigned",
-                "quality_metrics": {
-                    "assembly_quality": "Requires Review",
-                    "allele_completeness": "Incomplete",
-                    "database_match": "No Match"
-                }
-            }
-
-    def get_empty_results(self, sample_name: str) -> Dict:
-        """Return empty results structure"""
+    def get_empty_results(self, sample_name: str, scheme: str = DEFAULT_SCHEME) -> Dict:
+        """Return a failed result structure when no CSV line can be parsed."""
         return {
             "sample": sample_name,
             "st": "ND",
-            "scheme": "ecloacae",
+            "scheme": scheme,
             "alleles": {},
             "allele_profile": "",
-            "confidence": "LOW",
-            "mlst_assigned": False
+            "status": "Failed",
         }
 
-    def get_fallback_results(self, sample_name: str) -> Dict:
-        """Fallback when MLST fails"""
-        return {
-            "sample": sample_name,
-            "st": "UNKNOWN",
-            "scheme": "ecloacae",
-            "alleles": {},
-            "allele_profile": "",
-            "confidence": "LOW",
-            "mlst_assigned": False,
-            "error": "MLST analysis failed"
-        }
+    def get_fallback_results(self, sample_name: str, scheme: str,
+                             error: str) -> Dict:
+        """Return a failed result structure when the mlst run itself fails."""
+        result = self.get_empty_results(sample_name, scheme)
+        result["error"] = error
+        return result
 
     def generate_output_files(self, mlst_results: Dict, output_dir: Path):
-        """Generate 3 output files: HTML, TXT, and TSV"""
-        if 'identity' not in mlst_results:
-            mlst_results.update(self.get_identity_coverage(mlst_results.get('st', 'ND')))
-        
+        """Write the per-sample HTML report."""
         self.generate_html_report(mlst_results, output_dir)
-        self.generate_text_report(mlst_results, output_dir)
-        self.generate_tsv_report(mlst_results, output_dir)
-
-    def generate_text_report(self, mlst_results: Dict, output_dir: Path):
-        """Generate detailed text report (no lineage section)"""
-        report = f"""MLST Analysis Report - EnteroScope
-=================================
-
-Sample: {mlst_results['sample']}
-Analysis Date: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}
-
-MLST TYPING RESULTS:
--------------------
-Sequence Type (ST): {mlst_results['st']}
-Scheme: {mlst_results['scheme']}
-Confidence: {mlst_results['confidence']}
-MLST Status: {mlst_results.get('mlst_status', 'Not Assigned')}
-
-Identity & Coverage:
-Identity: {mlst_results.get('identity', 'Not Assigned')}
-Coverage: {mlst_results.get('coverage', 'Not Assigned')}
-
-Allele Profile:
-{mlst_results['allele_profile']}
-
-Detailed Alleles:
-"""
-        for gene, allele in mlst_results['alleles'].items():
-            report += f"- {gene}: {allele}\n"
-        
-        if 'quality_metrics' in mlst_results:
-            report += f"""
-QUALITY METRICS:
-----------------
-Assembly Quality: {mlst_results['quality_metrics'].get('assembly_quality', 'Unknown')}
-Allele Completeness: {mlst_results['quality_metrics'].get('allele_completeness', 'Unknown')}
-Database Match: {mlst_results['quality_metrics'].get('database_match', 'Unknown')}
-"""
-        
-        with open(output_dir / "mlst_report.txt", 'w') as f:
-            f.write(report)
-
-    def generate_tsv_report(self, mlst_results: Dict, output_dir: Path):
-        """Generate simple TSV report"""
-        tsv_content = f"Sample\tST\tScheme\tMLST_Status\tIdentity\tCoverage\tAllele_Profile\n"
-        tsv_content += f"{mlst_results['sample']}\t{mlst_results['st']}\t{mlst_results['scheme']}\t{mlst_results.get('mlst_status', 'Not Assigned')}\t{mlst_results.get('identity', 'Not Assigned')}\t{mlst_results.get('coverage', 'Not Assigned')}\t{mlst_results['allele_profile']}\n"
-        
-        with open(output_dir / "mlst_report.tsv", 'w') as f:
-            f.write(tsv_content)
 
     def generate_html_report(self, mlst_results: Dict, output_dir: Path):
-        """Generate beautiful HTML report with Teal/Cyan + Electric Blue theme"""
-        random_quote = self.get_random_quote()
-        
-        sample = mlst_results['sample']
-        st = mlst_results['st']
-        scheme = mlst_results['scheme']
-        confidence = mlst_results['confidence']
-        allele_profile = mlst_results['allele_profile']
-        identity = mlst_results.get('identity', 'Not Assigned')
-        coverage = mlst_results.get('coverage', 'Not Assigned')
-        mlst_status = mlst_results.get('mlst_status', 'Not Assigned')
-        quality_metrics = mlst_results.get('quality_metrics', {})
-        
-        # Build alleles HTML
-        alleles_html = ''
-        for gene, allele in mlst_results.get('alleles', {}).items():
-            alleles_html += f'''                <div class="allele-card">
-                    <div style="font-size: 12px; opacity: 0.9;">{gene}</div>
-                    <div style="font-size: 18px;">{allele}</div>
+        """Write the per-sample MLST HTML report."""
+        sample = mlst_results["sample"]
+        scheme = mlst_results["scheme"]
+        status = mlst_results["status"]
+        passed = status == "Pass"
+        status_color = "#15803d" if passed else "#b91c1c"
+        st_display = self._st_display(mlst_results)
+
+        failure_banner = ""
+        if not passed:
+            failure_banner = f"""
+        <div class="report-section" style="border-left: 4px solid #b91c1c; background: #fef2f2;">
+            <h2 style="color: #b91c1c; border-bottom: 2px solid #b91c1c;">MLST Assignment Failed</h2>
+            <p style="color: #7f1d1d;">
+                No sequence type could be assigned for this sample. Possible reasons include
+                novel or unregistered alleles, an incomplete assembly, or a non-typeable isolate.
+            </p>
+            {f'<p style="color: #7f1d1d;"><strong>Error:</strong> {mlst_results["error"]}</p>' if mlst_results.get("error") else ''}
+        </div>
+"""
+
+        alleles_html = ""
+        for gene, allele in mlst_results.get("alleles", {}).items():
+            alleles_html += f"""
+                <div class="metric-card" style="text-align: center;">
+                    <div class="metric-label">{gene}</div>
+                    <div class="metric-value">{allele}</div>
                 </div>
-'''
-        
-        # Build quality metrics HTML
-        quality_metrics_html = ''
-        if quality_metrics:
-            for key, value in quality_metrics.items():
-                quality_metrics_html += f'''                <div class="quality-card">
-                    <div class="quality-value">{value}</div>
-                    <div class="quality-label">{key.replace('_', ' ').title()}</div>
-                </div>
-'''
-        
-        html_content = f'''<!DOCTYPE html>
+"""
+
+        allele_profile = mlst_results.get("allele_profile", "") or "Not available"
+
+        html_content = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>EnteroScope - MLST Analysis Report</title>
+    <title>ENTEROSCOPE - MLST Report</title>
     <style>
-        * {{
-            margin: 0;
-            padding: 0;
-            box-sizing: border-box;
-        }}
-        
-        body {{
-            background: linear-gradient(135deg, #0f766e 0%, #0d9488 50%, #06b6d4 100%);
-            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
-            color: #ffffff;
-            padding: 20px;
-            min-height: 100vh;
-        }}
-        
-        .container {{
-            max-width: 1400px;
-            margin: 0 auto;
-        }}
-        
-        .header {{
-            text-align: center;
-            margin-bottom: 30px;
-        }}
-        
-        .ascii-container {{
-            background: rgba(0, 0, 0, 0.7);
-            padding: 20px;
-            border-radius: 15px;
-            margin-bottom: 20px;
-            box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
-            border: 2px solid rgba(6, 182, 212, 0.5);
-        }}
-        
-        .ascii-art {{
-            font-family: 'Courier New', monospace;
-            font-size: 10px;
-            line-height: 1.1;
-            white-space: pre;
-            color: #06b6d4;
-            text-shadow: 0 0 10px rgba(6, 182, 212, 0.5);
-            overflow-x: auto;
-        }}
-        
-        .quote-container {{
-            background: rgba(0, 0, 0, 0.4);
-            backdrop-filter: blur(10px);
-            padding: 20px;
-            border-radius: 10px;
-            margin-bottom: 30px;
-            text-align: center;
-            min-height: 100px;
-            display: flex;
-            flex-direction: column;
-            justify-content: center;
-            box-shadow: 0 4px 20px rgba(0, 0, 0, 0.3);
-            border: 1px solid rgba(6, 182, 212, 0.4);
-            transition: opacity 0.5s ease-in-out;
-        }}
-        
-        .quote-text {{
-            font-size: 18px;
-            font-style: italic;
-            margin-bottom: 10px;
-            color: #ffffff;
-        }}
-        
-        .quote-author {{
-            font-size: 14px;
-            color: #fbbf24;
-            font-weight: bold;
-        }}
-        
-        .report-section {{
-            background: rgba(255, 255, 255, 0.95);
-            color: #1f2937;
-            padding: 25px;
-            border-radius: 10px;
-            margin-bottom: 20px;
-            box-shadow: 0 4px 15px rgba(0, 0, 0, 0.2);
-        }}
-        
-        .report-section h2 {{
-            color: #0f766e;
-            border-bottom: 3px solid #3b82f6;
-            padding-bottom: 10px;
-            margin-bottom: 20px;
-            font-size: 24px;
-        }}
-        
-        .metrics-grid {{
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
-            gap: 20px;
-            margin-top: 15px;
-        }}
-        
-        .metric-card {{
-            background: linear-gradient(135deg, #3b82f6 0%, #2563eb 100%);
-            color: white;
-            padding: 20px;
-            border-radius: 8px;
-            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
-        }}
-        
-        .metric-label {{
-            font-size: 14px;
-            opacity: 0.9;
-            margin-bottom: 5px;
-        }}
-        
-        .metric-value {{
-            font-size: 24px;
-            font-weight: bold;
-        }}
-        
-        .identity-coverage-grid {{
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-            gap: 20px;
-            margin-top: 20px;
-        }}
-        
-        .ic-card {{
-            background: linear-gradient(135deg, #0d9488 0%, #0f766e 100%);
-            color: white;
-            padding: 20px;
-            border-radius: 8px;
-            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
-            text-align: center;
-        }}
-        
-        .ic-card.not-assigned {{
-            background: linear-gradient(135deg, #6b7280 0%, #4b5563 100%);
-        }}
-        
-        .ic-value {{
-            font-size: 28px;
-            font-weight: bold;
-            margin-bottom: 5px;
-        }}
-        
-        .ic-label {{
-            font-size: 14px;
-            opacity: 0.9;
-        }}
-        
-        .allele-grid {{
-            display: grid;
-            grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-            gap: 15px;
-            margin-top: 15px;
-        }}
-        
-        .allele-card {{
-            background: linear-gradient(135deg, #06b6d4 0%, #0891b2 100%);
-            color: white;
-            padding: 15px;
-            border-radius: 8px;
-            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
-            text-align: center;
-            font-weight: bold;
-        }}
-        
-        .confidence-high {{
-            color: #16a34a;
-            font-weight: bold;
-        }}
-        
-        .confidence-medium {{
-            color: #f59e0b;
-            font-weight: bold;
-        }}
-        
-        .confidence-low {{
-            color: #dc2626;
-            font-weight: bold;
-        }}
-        
-        .profile-box {{
-            background: #f0fdfa;
-            padding: 15px;
-            border-radius: 8px;
-            margin: 15px 0;
-            border-left: 4px solid #0d9488;
-        }}
-        
-        .quality-grid {{
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-            gap: 15px;
-            margin-top: 15px;
-        }}
-        
-        .quality-card {{
-            background: #f0f9ff;
-            color: #0f766e;
-            padding: 15px;
-            border-radius: 8px;
-            text-align: center;
-            border: 1px solid #bae6fd;
-        }}
-        
-        .quality-value {{
-            font-size: 18px;
-            font-weight: bold;
-            margin-bottom: 5px;
-        }}
-        
-        .quality-label {{
-            font-size: 12px;
-            opacity: 0.8;
-        }}
-        
-        .footer {{
-            text-align: center;
-            margin-top: 30px;
-            padding: 20px;
-            background: rgba(0, 0, 0, 0.3);
-            border-radius: 10px;
-            font-size: 14px;
-        }}
-        
-        .footer a {{
-            color: #fbbf24;
-            text-decoration: none;
-        }}
-        
-        .footer a:hover {{
-            text-decoration: underline;
-        }}
-        
-        .timestamp {{
-            color: #fbbf24;
-            font-weight: bold;
-        }}
-        
-        .authorship {{
-            margin-top: 15px;
-            padding: 15px;
-            background: rgba(255, 255, 255, 0.1);
-            border-radius: 8px;
-            font-size: 12px;
-        }}
-        
-        @media (max-width: 768px) {{
-            .ascii-art {{
-                font-size: 6px;
-            }}
-            .allele-grid {{
-                grid-template-columns: 1fr;
-            }}
-        }}
+        * {{ margin: 0; padding: 0; box-sizing: border-box; }}
+        body {{ background: #f8fafc; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; color: #18181b; padding: 20px; min-height: 100vh; }}
+        .container {{ max-width: 1400px; margin: 0 auto; }}
+        .header {{ background: #0f172a; color: #ffffff; padding: 25px; border-radius: 8px; border-bottom: 4px solid #0f766e; text-align: center; margin-bottom: 25px; }}
+        .header h1 {{ font-size: 28px; letter-spacing: 3px; }}
+        .header p {{ color: #d4d4d8; margin-top: 6px; font-size: 14px; }}
+        .quote-container {{ background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.15); padding: 15px 20px; border-radius: 8px; margin-top: 15px; text-align: center; min-height: 70px; display: flex; flex-direction: column; justify-content: center; transition: opacity 0.5s ease-in-out; }}
+        .quote-text {{ font-size: 15px; font-style: italic; color: #ffffff; margin-bottom: 6px; }}
+        .quote-author {{ font-size: 12px; color: #5eead4; font-weight: bold; }}
+        .report-section {{ background: #ffffff; color: #18181b; padding: 25px; border-radius: 8px; margin-bottom: 20px; border: 1px solid #e4e4e7; }}
+        .report-section h2 {{ color: #0f172a; border-bottom: 2px solid #0f766e; padding-bottom: 8px; margin-bottom: 18px; font-size: 20px; }}
+        .report-section h3 {{ color: #0f172a; margin: 20px 0 10px 0; font-size: 16px; }}
+        .metrics-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 20px; margin-top: 15px; }}
+        .metric-card {{ background: #ffffff; color: #18181b; border: 1px solid #e4e4e7; border-top: 3px solid #0f766e; padding: 18px; border-radius: 6px; }}
+        .metric-label {{ font-size: 13px; color: #52525b; margin-bottom: 5px; }}
+        .metric-value {{ font-size: 22px; font-weight: bold; }}
+        .allele-grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 15px; margin-top: 15px; }}
+        .profile-box {{ background: #f8fafc; padding: 15px; border-radius: 8px; margin: 15px 0; border-left: 4px solid #0f766e; }}
+        .footer {{ text-align: center; margin-top: 30px; padding: 20px; background: #0f172a; color: #d4d4d8; border-radius: 8px; border-bottom: 4px solid #0f766e; font-size: 13px; }}
+        .footer strong {{ color: #ffffff; }}
+        @media (max-width: 768px) {{ .metrics-grid {{ grid-template-columns: 1fr; }} }}
     </style>
 </head>
 <body>
     <div class="container">
         <div class="header">
-            <div class="ascii-container">
-                <div class="ascii-art">███████╗███╗   ██╗████████╗███████╗██████╗  ██████╗ ███████╗ ██████╗  ██████╗ ██████╗ ███████╗
-██╔════╝████╗  ██║╚══██╔══╝██╔════╝██╔══██╗██╔═══██╗██╔════╝██╔════╝ ██╔═══██╗██╔══██╗██╔════╝
-█████╗  ██╔██╗ ██║   ██║   █████╗  ██████╔╝██║   ██║███████╗██║      ██║   ██║██████╔╝█████╗  
-██╔══╝  ██║╚██╗██║   ██║   ██╔══╝  ██╔══██╗██║   ██║╚════██║██║      ██║   ██║██╔═══╝ ██╔══╝  
-███████╗██║ ╚████║   ██║   ███████╗██║  ██║╚██████╔╝███████║╚██████╗ ╚██████╔╝██║     ███████╗
-╚══════╝╚═╝  ╚═══╝   ╚═╝   ╚══════╝╚═╝  ╚═╝ ╚═════╝ ╚══════╝ ╚═════╝  ╚═════╝ ╚═╝     ╚══════╝</div>
-            </div>
-            
+            <h1>ENTEROSCOPE</h1>
+            <p>MLST Report - Enterobacter cloacae complex</p>
             <div class="quote-container" id="quoteContainer">
-                <div class="quote-text" id="quoteText">"{random_quote['text']}"</div>
-                <div class="quote-author" id="quoteAuthor">— {random_quote['author']}</div>
+                <div class="quote-text" id="quoteText"></div>
+                <div class="quote-author" id="quoteAuthor"></div>
             </div>
         </div>
-        
+
+        {failure_banner}
+
         <div class="report-section">
-            <h2>📊 Sample Information</h2>
+            <h2>Sample Information</h2>
             <div class="metrics-grid">
-                <div class="metric-card">
-                    <div class="metric-label">Sample Name</div>
-                    <div class="metric-value">{sample}</div>
-                </div>
-                <div class="metric-card">
-                    <div class="metric-label">Analysis Date</div>
-                    <div class="metric-value">{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}</div>
-                </div>
-                <div class="metric-card">
-                    <div class="metric-label">MLST Scheme</div>
-                    <div class="metric-value">{scheme.title()}</div>
-                </div>
+                <div class="metric-card"><div class="metric-label">Sample Name</div><div class="metric-value">{sample}</div></div>
+                <div class="metric-card"><div class="metric-label">Analysis Date</div><div class="metric-value">{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}</div></div>
+                <div class="metric-card"><div class="metric-label">MLST Scheme</div><div class="metric-value">{scheme}</div></div>
             </div>
         </div>
-        
+
         <div class="report-section">
-            <h2>🎯 Identity & Coverage</h2>
-            <div class="identity-coverage-grid">
-'''
-        
-        identity_class = "ic-card" if identity == "100%" else "ic-card not-assigned"
-        coverage_class = "ic-card" if coverage == "100%" else "ic-card not-assigned"
-        
-        html_content += f'''                <div class="{identity_class}">
-                    <div class="ic-value">{identity}</div>
-                    <div class="ic-label">Identity</div>
-                </div>
-                <div class="{coverage_class}">
-                    <div class="ic-value">{coverage}</div>
-                    <div class="ic-label">Coverage</div>
-                </div>
-'''
-        
-        html_content += f'''            </div>
-            
-            <h3>MLST Status: <span style="color: {'#16a34a' if mlst_status == 'Assigned' else '#dc2626'}">{mlst_status}</span></h3>
-            
-            <h3>Quality Metrics</h3>
-            <div class="quality-grid">
-{quality_metrics_html}            </div>
-        </div>
-        
-        <div class="report-section">
-            <h2>🧬 MLST Typing Results</h2>
+            <h2>MLST Typing Result</h2>
             <div class="metrics-grid">
                 <div class="metric-card">
                     <div class="metric-label">Sequence Type</div>
-                    <div class="metric-value">ST{st}</div>
+                    <div class="metric-value">{st_display}</div>
                 </div>
                 <div class="metric-card">
-                    <div class="metric-label">Confidence</div>
-                    <div class="metric-value confidence-{confidence.lower()}">{confidence}</div>
+                    <div class="metric-label">Assignment Status</div>
+                    <div class="metric-value" style="color: {status_color};">{status}</div>
                 </div>
             </div>
-            
+
             <h3>Allele Profile</h3>
             <div class="profile-box">
-                <code style="font-size: 16px; color: #0f766e; font-weight: bold;">{allele_profile}</code>
+                <code style="font-size: 16px; color: #0f172a; font-weight: bold;">{allele_profile}</code>
             </div>
-            
+
             <h3>Individual Alleles</h3>
             <div class="allele-grid">
-{alleles_html}            </div>
-        </div>
-        
-        <div class="footer">
-            <p><strong>EnteroScope</strong> - MLST Analysis Module for <em>Enterobacter cloacae</em> Complex</p>
-            <p class="timestamp">Generated: {datetime.now().strftime("%Y-%m-%d %H:%M:%S")}</p>
-            <div class="authorship">
-                <p><strong>Author:</strong> Brown Beckley | <strong>GitHub:</strong> <a href="https://github.com/bbeckley-hub/enteroscope" target="_blank">https://github.com/bbeckley-hub/enteroscope</a></p>
-                <p><strong>Email:</strong> <a href="mailto:brownbeckley94@gmail.com">brownbeckley94@gmail.com</a></p>
-                <p><strong>Affiliation:</strong> University of Ghana Medical School - Department of Medical Biochemistry</p>
-                <p><strong>Issue reporting:</strong> Please use GitHub Issues or send an email.</p>
+                {alleles_html if alleles_html else '<p style="color: #52525b;">No alleles resolved.</p>'}
             </div>
         </div>
+
+        <div class="footer">
+            <p><strong>ENTEROSCOPE</strong> - MLST Analysis Module</p>
+            <p>Generated: {datetime.now().strftime("%Y-%m-%d %H:%M:%S")}</p>
+            <p>Author: Brown Beckley | University of Ghana Medical School - Department of Medical Biochemistry</p>
+            <p>GitHub: <a href="https://github.com/bbeckley-hub" style="color: #5eead4; text-decoration: none; font-weight: bold;">bbeckley-hub</a></p>
+        </div>
     </div>
-
     <script>
-        const quotes = {json.dumps(self.science_quotes, indent=2)};
-
+        const quotes = [
+            {{"text": "The important thing is not to stop questioning. Curiosity has its own reason for existing.", "author": "Albert Einstein"}},
+            {{"text": "Science is not only a disciple of reason but also one of romance and passion.", "author": "Stephen Hawking"}},
+            {{"text": "Somewhere, something incredible is waiting to be known.", "author": "Carl Sagan"}},
+            {{"text": "The good thing about science is that it's true whether or not you believe in it.", "author": "Neil deGrasse Tyson"}},
+            {{"text": "In science, there are no shortcuts to truth.", "author": "Karl Popper"}},
+            {{"text": "Science knows no country, because knowledge belongs to humanity.", "author": "Louis Pasteur"}},
+            {{"text": "Nothing in life is to be feared, it is only to be understood.", "author": "Marie Curie"}},
+            {{"text": "Research is what I'm doing when I don't know what I'm doing.", "author": "Wernher von Braun"}},
+            {{"text": "The science of today is the technology of tomorrow.", "author": "Edward Teller"}}
+        ];
         const quoteContainer = document.getElementById('quoteContainer');
         const quoteText = document.getElementById('quoteText');
         const quoteAuthor = document.getElementById('quoteAuthor');
-
-        function getRandomQuote() {{
-            return quotes[Math.floor(Math.random() * quotes.length)];
+        function showQuote(quote) {{
+            quoteText.textContent = '"' + quote.text + '"';
+            quoteAuthor.textContent = '— ' + quote.author;
         }}
-
-        function displayQuote() {{
+        function randomQuote() {{ return quotes[Math.floor(Math.random() * quotes.length)]; }}
+        function rotateQuote() {{
             quoteContainer.style.opacity = '0';
-            
             setTimeout(() => {{
-                const quote = getRandomQuote();
-                quoteText.textContent = '"' + quote.text + '"';
-                quoteAuthor.textContent = '— ' + quote.author;
+                showQuote(randomQuote());
                 quoteContainer.style.opacity = '1';
             }}, 500);
         }}
-
-        setInterval(displayQuote, 10000);
+        showQuote(randomQuote());
+        setInterval(rotateQuote, 10000);
     </script>
 </body>
-</html>'''
-        
-        with open(output_dir / "mlst_report.html", 'w', encoding='utf-8') as f:
+</html>"""
+
+        with open(output_dir / "mlst_report.html", "w", encoding="utf-8") as f:
             f.write(html_content)
 
-    # ------------------------------------------------------------------
-    # Summary methods (batch mode)
-    # ------------------------------------------------------------------
     def create_mlst_summary(self, all_results: Dict[str, Dict], output_dir: Path):
-        """Create comprehensive MLST summary files for all samples"""
-        print("📊 Creating MLST summary files...")
+        """Create TSV, HTML, and JSON summary files for all samples."""
+        print("Creating MLST summary files...")
         self.create_mlst_tsv_summary(all_results, output_dir)
         self.create_mlst_html_summary(all_results, output_dir)
         self.create_mlst_json_summary(all_results, output_dir)
-        print("✅ MLST summary files created successfully!")
+        print("MLST summary files created.")
+
+    @staticmethod
+    def _all_genes(all_results: Dict[str, Dict]) -> List[str]:
+        """Return the sorted union of allele locus names across samples."""
+        genes = set()
+        for result in all_results.values():
+            genes.update(result.get("alleles", {}).keys())
+        return sorted(genes)
 
     def create_mlst_tsv_summary(self, all_results: Dict[str, Dict], output_dir: Path):
-        """Create TSV summary file with all samples"""
+        """Write the batch-level TSV summary."""
         summary_file = output_dir / "mlst_summary.tsv"
-        
-        with open(summary_file, 'w') as f:
-            # Header
-            f.write("Sample\tST\tMLST_Status\tIdentity\tCoverage\tAllele_Profile\t")
-            
-            all_genes = set()
-            for result in all_results.values():
-                all_genes.update(result['alleles'].keys())
-            
-            for gene in sorted(all_genes):
-                f.write(f"{gene}\t")
-            f.write("\n")
-            
+        genes = self._all_genes(all_results)
+
+        with open(summary_file, "w", encoding="utf-8") as f:
+            f.write("Sample\tST\tStatus\tAllele_Profile\t" + "\t".join(genes) + "\n")
             for sample_name, result in all_results.items():
-                f.write(f"{sample_name}\t{result['st']}\t{result.get('mlst_status', 'Not Assigned')}\t{result.get('identity', 'Not Assigned')}\t{result.get('coverage', 'Not Assigned')}\t{result['allele_profile']}\t")
-                for gene in sorted(all_genes):
-                    allele = result['alleles'].get(gene, '')
-                    f.write(f"{allele}\t")
-                f.write("\n")
-        
-        print(f"📄 TSV summary created: {summary_file}")
+                row = [
+                    sample_name,
+                    result.get("st", "ND"),
+                    result.get("status", "Failed"),
+                    result.get("allele_profile", ""),
+                ]
+                row.extend(result.get("alleles", {}).get(gene, "") for gene in genes)
+                f.write("\t".join(row) + "\n")
+
+        print(f"TSV summary created: {summary_file}")
 
     def create_mlst_html_summary(self, all_results: Dict[str, Dict], output_dir: Path):
-        """Create beautiful HTML summary with teal/cyan + electric blue theme"""
+        """Write the batch-level HTML summary."""
         summary_file = output_dir / "mlst_summary.html"
-        random_quote = self.get_random_quote()
-        
-        all_genes = set()
-        for result in all_results.values():
-            all_genes.update(result['alleles'].keys())
-        sorted_genes = sorted(all_genes)
-        
+        genes = self._all_genes(all_results)
+
         total_samples = len(all_results)
-        assigned_samples = sum(1 for result in all_results.values() if result.get('mlst_status') == 'Assigned')
-        not_assigned_samples = total_samples - assigned_samples
-        
-        # Build table rows
-        table_rows = ''
+        passed_samples = sum(1 for r in all_results.values() if r.get("status") == "Pass")
+        failed_samples = total_samples - passed_samples
+        assignment_rate = (passed_samples / total_samples * 100) if total_samples else 0
+        unique_sts = {r.get("st") for r in all_results.values() if r.get("status") == "Pass"}
+
+        table_rows = ""
         for sample_name, result in all_results.items():
-            st = result.get('st', '')
-            mlst_status = result.get('mlst_status', 'Not Assigned')
-            identity = result.get('identity', 'Not Assigned')
-            coverage = result.get('coverage', 'Not Assigned')
-            allele_profile = result.get('allele_profile', '')
-            
-            allele_columns = ''
-            for gene in sorted_genes:
-                allele = result['alleles'].get(gene, '')
-                allele_columns += f'<td>{allele}</td>\n'
-            
-            mlst_status_html = f'<span style="color: {"#10b981" if mlst_status == "Assigned" else "#dc2626"}">{mlst_status}</span>'
-            identity_class = 'identity-cell' if identity == '100%' else 'not-assigned-cell'
-            coverage_class = 'coverage-cell' if coverage == '100%' else 'not-assigned-cell'
-            
-            table_rows += f'''                        <tr>
+            status = result.get("status", "Failed")
+            status_color = "#15803d" if status == "Pass" else "#b91c1c"
+            st_display = self._st_display(result)
+            allele_columns = "".join(
+                f"<td>{result.get('alleles', {}).get(gene, '')}</td>\n" for gene in genes
+            )
+            table_rows += f"""
+                        <tr>
                             <td><strong>{sample_name}</strong></td>
-                            <td class="st-cell">ST{st}</td>
-                            <td>{mlst_status_html}</td>
-                            <td class="{identity_class}">{identity}</td>
-                            <td class="{coverage_class}">{coverage}</td>
-                            <td class="allele-cell">{allele_profile}</td>
+                            <td style="font-weight: bold;">{st_display}</td>
+                            <td style="color: {status_color}; font-weight: bold;">{status}</td>
+                            <td style="font-family: 'Courier New', monospace;">{result.get('allele_profile', '')}</td>
 {allele_columns}                        </tr>
-'''
-        
-        html_content = f'''<!DOCTYPE html>
+"""
+
+        gene_headers = "".join(f"<th>{gene}</th>\n" for gene in genes)
+
+        html_content = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>EnteroScope - MLST Summary Report</title>
+    <title>ENTEROSCOPE - MLST Summary Report</title>
     <style>
         * {{ margin: 0; padding: 0; box-sizing: border-box; }}
-        body {{
-            background: linear-gradient(135deg, #0f766e 0%, #0d9488 50%, #06b6d4 100%);
-            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
-            color: #ffffff;
-            padding: 20px;
-            min-height: 100vh;
-        }}
+        body {{ background: #f8fafc; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; color: #18181b; padding: 20px; min-height: 100vh; }}
         .container {{ max-width: 1800px; margin: 0 auto; }}
-        .header {{ text-align: center; margin-bottom: 30px; }}
-        .ascii-container {{
-            background: rgba(0,0,0,0.7); padding: 20px; border-radius: 15px; margin-bottom: 20px;
-            border: 2px solid rgba(6,182,212,0.5);
-        }}
-        .ascii-art {{
-            font-family: 'Courier New', monospace; font-size: 10px; line-height: 1.1;
-            white-space: pre; color: #06b6d4; text-shadow: 0 0 10px rgba(6,182,212,0.5);
-            overflow-x: auto;
-        }}
-        .quote-container {{
-            background: rgba(0,0,0,0.4); backdrop-filter: blur(10px); padding: 20px; border-radius: 10px;
-            margin-bottom: 30px; text-align: center; min-height: 100px;
-            border: 1px solid rgba(6,182,212,0.4);
-        }}
-        .quote-text {{ font-size: 18px; font-style: italic; margin-bottom: 10px; }}
-        .quote-author {{ font-size: 14px; color: #fbbf24; font-weight: bold; }}
-        .report-section {{
-            background: rgba(255,255,255,0.95); color: #1f2937; padding: 25px; border-radius: 10px;
-            margin-bottom: 20px;
-        }}
-        .report-section h2 {{ color: #0f766e; border-bottom: 3px solid #3b82f6; padding-bottom: 10px; margin-bottom: 20px; }}
-        .stats-grid {{
-            display: grid; grid-template-columns: repeat(auto-fit, minmax(200px,1fr)); gap: 15px; margin-bottom: 20px;
-        }}
-        .stat-card {{
-            background: linear-gradient(135deg, #3b82f6 0%, #2563eb 100%); color: white; padding: 15px;
-            border-radius: 8px; text-align: center;
-        }}
+        .header {{ background: #0f172a; color: #ffffff; padding: 25px; border-radius: 8px; border-bottom: 4px solid #0f766e; text-align: center; margin-bottom: 25px; }}
+        .header h1 {{ font-size: 28px; letter-spacing: 3px; }}
+        .header p {{ color: #d4d4d8; margin-top: 6px; font-size: 14px; }}
+        .quote-container {{ background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.15); padding: 15px 20px; border-radius: 8px; margin-top: 15px; text-align: center; min-height: 70px; display: flex; flex-direction: column; justify-content: center; transition: opacity 0.5s ease-in-out; }}
+        .quote-text {{ font-size: 15px; font-style: italic; color: #ffffff; margin-bottom: 6px; }}
+        .quote-author {{ font-size: 12px; color: #5eead4; font-weight: bold; }}
+        .report-section {{ background: #ffffff; color: #18181b; padding: 25px; border-radius: 8px; margin-bottom: 20px; border: 1px solid #e4e4e7; }}
+        .report-section h2 {{ color: #0f172a; border-bottom: 2px solid #0f766e; padding-bottom: 8px; margin-bottom: 18px; font-size: 20px; }}
+        .summary-table {{ width: 100%; border-collapse: collapse; margin-top: 20px; font-size: 13px; }}
+        .summary-table th {{ background: #0f172a; color: #ffffff; padding: 12px; text-align: left; font-weight: bold; }}
+        .summary-table td {{ padding: 10px; border-bottom: 1px solid #e4e4e7; }}
+        .summary-table tr:nth-child(even) {{ background-color: #fafafa; }}
+        .summary-table tr:hover {{ background-color: #f1f5f9; }}
+        .stats-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 15px; margin-bottom: 20px; }}
+        .stat-card {{ background: #ffffff; color: #18181b; border: 1px solid #e4e4e7; border-top: 3px solid #0f766e; padding: 15px; border-radius: 6px; text-align: center; }}
         .stat-value {{ font-size: 24px; font-weight: bold; margin-bottom: 5px; }}
-        .stat-label {{ font-size: 12px; opacity: 0.9; }}
-        .summary-table {{
-            width: 100%; border-collapse: collapse; margin-top: 20px; font-size: 14px;
-        }}
-        .summary-table th {{
-            background: linear-gradient(135deg, #0d9488 0%, #0f766e 100%); color: white; padding: 12px;
-            text-align: left; position: sticky; top: 0;
-        }}
-        .summary-table td {{ padding: 10px; border-bottom: 1px solid #e5e7eb; }}
-        .summary-table tr:nth-child(even) {{ background-color: #f8fafc; }}
-        .summary-table tr:hover {{ background-color: #ccfbf1; }}
-        .st-cell {{ font-weight: bold; color: #0f766e; }}
-        .allele-cell {{ font-family: 'Courier New', monospace; background-color: #f0fdfa; color: #0f766e; font-weight: bold; }}
-        .identity-cell, .coverage-cell {{ font-weight: bold; color: #10b981; }}
-        .not-assigned-cell {{ color: #dc2626; font-style: italic; }}
-        .footer {{ text-align: center; margin-top: 30px; padding: 20px; background: rgba(0,0,0,0.3); border-radius: 10px; }}
-        .footer a {{ color: #fbbf24; text-decoration: none; }}
-        .footer a:hover {{ text-decoration: underline; }}
-        .timestamp {{ color: #fbbf24; font-weight: bold; }}
-        @media (max-width: 768px) {{ .ascii-art {{ font-size: 6px; }} .summary-table {{ font-size: 12px; }} }}
+        .stat-label {{ font-size: 12px; color: #52525b; }}
+        .footer {{ text-align: center; margin-top: 30px; padding: 20px; background: #0f172a; color: #d4d4d8; border-radius: 8px; border-bottom: 4px solid #0f766e; font-size: 13px; }}
+        .footer strong {{ color: #ffffff; }}
+        .table-container {{ overflow-x: auto; margin: 20px 0; }}
+        @media (max-width: 768px) {{ .summary-table {{ font-size: 11px; }} }}
     </style>
 </head>
 <body>
-<div class="container">
-    <div class="header">
-        <div class="ascii-container"><div class="ascii-art">███████╗███╗   ██╗████████╗███████╗██████╗  ██████╗ ███████╗ ██████╗  ██████╗ ██████╗ ███████╗
-██╔════╝████╗  ██║╚══██╔══╝██╔════╝██╔══██╗██╔═══██╗██╔════╝██╔════╝ ██╔═══██╗██╔══██╗██╔════╝
-█████╗  ██╔██╗ ██║   ██║   █████╗  ██████╔╝██║   ██║███████╗██║      ██║   ██║██████╔╝█████╗  
-██╔══╝  ██║╚██╗██║   ██║   ██╔══╝  ██╔══██╗██║   ██║╚════██║██║      ██║   ██║██╔═══╝ ██╔══╝  
-███████╗██║ ╚████║   ██║   ███████╗██║  ██║╚██████╔╝███████║╚██████╗ ╚██████╔╝██║     ███████╗
-╚══════╝╚═╝  ╚═══╝   ╚═╝   ╚══════╝╚═╝  ╚═╝ ╚═════╝ ╚══════╝ ╚═════╝  ╚═════╝ ╚═╝     ╚══════╝</div></div>
-        <div class="quote-container"><div class="quote-text">"{random_quote['text']}"</div><div class="quote-author">— {random_quote['author']}</div></div>
-    </div>
-    <div class="report-section">
-        <h2>MLST Summary - All Samples</h2>
-        <div class="stats-grid">
-            <div class="stat-card"><div class="stat-value">{total_samples}</div><div class="stat-label">SAMPLES</div></div>
-            <div class="stat-card"><div class="stat-value">{assigned_samples}</div><div class="stat-label">ASSIGNED</div></div>
-            <div class="stat-card"><div class="stat-value">{not_assigned_samples}</div><div class="stat-label">NOT ASSIGNED</div></div>
+    <div class="container">
+        <div class="header">
+            <h1>ENTEROSCOPE</h1>
+            <p>MLST Summary Report - Enterobacter cloacae complex</p>
+            <div class="quote-container" id="quoteContainer">
+                <div class="quote-text" id="quoteText"></div>
+                <div class="quote-author" id="quoteAuthor"></div>
+            </div>
         </div>
-        <div style="overflow-x: auto;">
-            <table class="summary-table">
-                <thead><tr><th>Sample</th><th>ST</th><th>Status</th><th>Identity</th><th>Coverage</th><th>Allele Profile</th>'''
-        
-        for gene in sorted_genes:
-            html_content += f'<th>{gene}</th>'
-        
-        html_content += f'''</tr></thead>
-                <tbody>{table_rows}</tbody>
-            </table>
+
+        <div class="report-section">
+            <h2>MLST Summary - All Samples</h2>
+            <div class="stats-grid">
+                <div class="stat-card"><div class="stat-value">{total_samples}</div><div class="stat-label">SAMPLES PROCESSED</div></div>
+                <div class="stat-card"><div class="stat-value">{passed_samples}</div><div class="stat-label">ASSIGNMENT PASSED</div></div>
+                <div class="stat-card"><div class="stat-value">{failed_samples}</div><div class="stat-label">ASSIGNMENT FAILED</div></div>
+                <div class="stat-card"><div class="stat-value">{len(unique_sts)}</div><div class="stat-label">UNIQUE STs</div></div>
+                <div class="stat-card"><div class="stat-value">{len(genes)}</div><div class="stat-label">MLST LOCI</div></div>
+            </div>
+            <p><strong>Assignment rate:</strong> {assignment_rate:.1f}%</p>
+            <p><strong>Analysis date:</strong> {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}</p>
+        </div>
+
+        <div class="report-section">
+            <h2>Detailed MLST Results</h2>
+            <div class="table-container">
+                <table class="summary-table">
+                    <thead>
+                        <tr>
+                            <th>Sample</th><th>ST</th><th>Status</th><th>Allele Profile</th>
+{gene_headers}                        </tr>
+                    </thead>
+                    <tbody>
+{table_rows}                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <div class="footer">
+            <p><strong>ENTEROSCOPE</strong> - MLST Summary Report</p>
+            <p>Generated: {datetime.now().strftime("%Y-%m-%d %H:%M:%S")}</p>
+            <p>Author: Brown Beckley | University of Ghana Medical School - Department of Medical Biochemistry</p>
+            <p>GitHub: <a href="https://github.com/bbeckley-hub" style="color: #5eead4; text-decoration: none; font-weight: bold;">bbeckley-hub</a></p>
         </div>
     </div>
-    <div class="footer">
-        <p><strong>EnteroScope</strong> - MLST Summary for <em>Enterobacter cloacae</em> Complex</p>
-        <p class="timestamp">Generated: {datetime.now().strftime("%Y-%m-%d %H:%M:%S")}</p>
-        <p>GitHub: <a href="https://github.com/bbeckley-hub/enteroscope" target="_blank">https://github.com/bbeckley-hub/enteroscope</a> | Email: <a href="mailto:brownbeckley94@gmail.com">brownbeckley94@gmail.com</a></p>
-    </div>
-</div>
+    <script>
+        const quotes = [
+            {{"text": "The important thing is not to stop questioning. Curiosity has its own reason for existing.", "author": "Albert Einstein"}},
+            {{"text": "Science is not only a disciple of reason but also one of romance and passion.", "author": "Stephen Hawking"}},
+            {{"text": "Somewhere, something incredible is waiting to be known.", "author": "Carl Sagan"}},
+            {{"text": "The good thing about science is that it's true whether or not you believe in it.", "author": "Neil deGrasse Tyson"}},
+            {{"text": "In science, there are no shortcuts to truth.", "author": "Karl Popper"}},
+            {{"text": "Science knows no country, because knowledge belongs to humanity.", "author": "Louis Pasteur"}},
+            {{"text": "Nothing in life is to be feared, it is only to be understood.", "author": "Marie Curie"}},
+            {{"text": "Research is what I'm doing when I don't know what I'm doing.", "author": "Wernher von Braun"}},
+            {{"text": "The science of today is the technology of tomorrow.", "author": "Edward Teller"}}
+        ];
+        const quoteContainer = document.getElementById('quoteContainer');
+        const quoteText = document.getElementById('quoteText');
+        const quoteAuthor = document.getElementById('quoteAuthor');
+        function showQuote(quote) {{
+            quoteText.textContent = '"' + quote.text + '"';
+            quoteAuthor.textContent = '— ' + quote.author;
+        }}
+        function randomQuote() {{ return quotes[Math.floor(Math.random() * quotes.length)]; }}
+        function rotateQuote() {{
+            quoteContainer.style.opacity = '0';
+            setTimeout(() => {{
+                showQuote(randomQuote());
+                quoteContainer.style.opacity = '1';
+            }}, 500);
+        }}
+        showQuote(randomQuote());
+        setInterval(rotateQuote, 10000);
+    </script>
 </body>
-</html>'''
-        
-        with open(summary_file, 'w', encoding='utf-8') as f:
+</html>"""
+
+        with open(summary_file, "w", encoding="utf-8") as f:
             f.write(html_content)
-        print(f"🌐 HTML summary created: {summary_file}")
+
+        print(f"HTML summary created: {summary_file}")
 
     def create_mlst_json_summary(self, all_results: Dict[str, Dict], output_dir: Path):
-        """Create JSON summary file with all MLST results"""
+        """Write the batch-level JSON summary."""
         summary_file = output_dir / "mlst_summary.json"
+        genes = self._all_genes(all_results)
+
+        total_samples = len(all_results)
+        passed_samples = sum(1 for r in all_results.values() if r.get("status") == "Pass")
+
+        st_counts: Dict[str, int] = {}
+        for result in all_results.values():
+            if result.get("status") == "Pass":
+                st = result.get("st", "ND")
+                st_counts[st] = st_counts.get(st, 0) + 1
+
+        samples = {}
+        for sample_name, result in all_results.items():
+            entry = {
+                "sequence_type": result.get("st", "ND"),
+                "status": result.get("status", "Failed"),
+                "scheme": result.get("scheme", DEFAULT_SCHEME),
+                "alleles": result.get("alleles", {}),
+                "allele_profile": result.get("allele_profile", ""),
+            }
+            if result.get("error"):
+                entry["error"] = result["error"]
+            samples[sample_name] = entry
+
+        st_summary = {}
+        for result in all_results.values():
+            if result.get("status") != "Pass":
+                continue
+            st = result.get("st", "ND")
+            entry = st_summary.setdefault(st, {"samples": [], "count": 0, "allele_profiles": set()})
+            entry["samples"].append(result["sample"])
+            entry["count"] += 1
+            entry["allele_profiles"].add(result.get("allele_profile", ""))
+        for entry in st_summary.values():
+            entry["allele_profiles"] = sorted(entry["allele_profiles"])
+
         json_summary = {
             "metadata": {
+                "tool": "Enteroscope MLST Analysis",
+                "version": "1.0.0",
+                "scheme": DEFAULT_SCHEME,
                 "analysis_date": datetime.now().isoformat(),
-                "total_samples": len(all_results),
-                "analysis_type": "MLST",
-                "scheme": "ecloacae",
-                "version": "1.0"
+                "total_samples": total_samples,
             },
-            "statistics": self._calculate_json_statistics(all_results),
-            "samples": {}
-        }
-        for sample_name, result in all_results.items():
-            json_summary["samples"][sample_name] = {
-                "sequence_type": result.get('st', 'ND'),
-                "mlst_status": result.get('mlst_status', 'Not Assigned'),
-                "identity": result.get('identity', 'Not Assigned'),
-                "coverage": result.get('coverage', 'Not Assigned'),
-                "confidence": result.get('confidence', 'LOW'),
-                "alleles": result.get('alleles', {}),
-                "allele_profile": result.get('allele_profile', ''),
-                "quality_metrics": result.get('quality_metrics', {})
-            }
-        with open(summary_file, 'w', encoding='utf-8') as f:
-            json.dump(json_summary, f, indent=2, ensure_ascii=False)
-        print(f"📄 JSON summary created: {summary_file}")
-
-    def _calculate_json_statistics(self, all_results: Dict[str, Dict]) -> Dict:
-        total_samples = len(all_results)
-        assigned_samples = sum(1 for r in all_results.values() if r.get('mlst_status') == 'Assigned')
-        unique_sts = set()
-        st_counts = {}
-        for r in all_results.values():
-            st = r.get('st', '')
-            if st and st not in ['ND', '-', 'UNKNOWN', '']:
-                unique_sts.add(st)
-                st_counts[st] = st_counts.get(st, 0) + 1
-        
-        all_genes = set()
-        for r in all_results.values():
-            all_genes.update(r.get('alleles', {}).keys())
-        
-        return {
-            "total_samples": total_samples,
-            "assigned_samples": assigned_samples,
-            "assignment_rate": (assigned_samples / total_samples * 100) if total_samples > 0 else 0,
-            "unique_sts": len(unique_sts),
-            "st_distribution": dict(sorted(st_counts.items(), key=lambda x: x[1], reverse=True)),
-            "total_genes": len(all_genes),
-            "genes_detected": sorted(list(all_genes))
+            "statistics": {
+                "total_samples": total_samples,
+                "passed_samples": passed_samples,
+                "failed_samples": total_samples - passed_samples,
+                "assignment_rate": (passed_samples / total_samples * 100) if total_samples else 0,
+                "unique_sts": len(st_counts),
+                "st_distribution": dict(sorted(st_counts.items(), key=lambda x: x[1], reverse=True)),
+                "loci_detected": genes,
+                "most_common_st": max(st_counts.items(), key=lambda x: x[1])[0] if st_counts else "None",
+            },
+            "samples": samples,
+            "summary_by_st": st_summary,
         }
 
-    def run_mlst_batch(self, input_path: str, output_dir: Path, scheme: str = "ecloacae") -> Dict[str, Dict]:
-        """Run MLST analysis for multiple files"""
-        print("🔍 Searching for FASTA files...")
+        with open(summary_file, "w", encoding="utf-8") as f:
+            json.dump(json_summary, f, indent=2)
+
+        print(f"JSON summary created: {summary_file}")
+
+    def run_mlst_batch(self, input_path: str, output_dir: Path,
+                       scheme: str = DEFAULT_SCHEME) -> Dict[str, Dict]:
+        """Run MLST analysis for multiple files and write batch summaries."""
+        print("Searching for sequence files...")
         fasta_files = self.find_fasta_files(input_path)
+
         if not fasta_files:
-            print("❌ No FASTA files found!")
+            print("No sequence files found.")
             return {}
-        print(f"📁 Found {len(fasta_files)} FASTA files")
+
+        print(f"Found {len(fasta_files)} sequence files")
+
         results = {}
         for fasta_file in fasta_files:
             result = self.run_mlst_single(fasta_file, output_dir, scheme)
             results[fasta_file.name] = result
+
         self.create_mlst_summary(results, output_dir)
         return results
 
+
+def update_mlst_database(db_dir: Path, script_dir: Path) -> bool:
+    """Download the PubMLST database and retain only the ECC scheme.
+
+    Runs mlstdb in a temporary directory, copies the ecloacae scheme and the
+    BLAST database into db_dir, removes all other schemes, and rebuilds the
+    BLAST database when the helper script is available.
+    """
+    if not shutil.which("mlstdb"):
+        print("'mlstdb' not found. Install with: pip install mlstdb")
+        print("Then authenticate: mlstdb connect --db pubmlst --api-key <key>")
+        return False
+
+    db_dir.mkdir(parents=True, exist_ok=True)
+    temp_dir = Path(tempfile.mkdtemp(prefix="enteroscope_mlst_update_"))
+    print(f"Temporary download directory: {temp_dir}")
+
+    try:
+        print("Running mlstdb update (full download, may take 10-20 minutes)...")
+        result = subprocess.run(
+            ["mlstdb", "update"],
+            input="y\n",
+            text=True,
+            cwd=temp_dir,
+            env=os.environ.copy(),
+        )
+
+        if result.returncode != 0:
+            print(f"mlstdb update failed with exit code {result.returncode}")
+            return False
+
+        scheme_src = temp_dir / "pubmlst" / DEFAULT_SCHEME
+        if not scheme_src.exists():
+            available = [p.name for p in (temp_dir / "pubmlst").iterdir() if p.is_dir()]
+            print(f"Scheme '{DEFAULT_SCHEME}' not found in downloaded data.")
+            print(f"Available schemes: {available}")
+            return False
+
+        target_pubmlst = db_dir / "pubmlst"
+        target_pubmlst.mkdir(parents=True, exist_ok=True)
+        target_scheme = target_pubmlst / DEFAULT_SCHEME
+        if target_scheme.exists():
+            shutil.rmtree(target_scheme)
+        shutil.copytree(scheme_src, target_scheme)
+        print(f"Copied '{DEFAULT_SCHEME}' scheme to {target_scheme}")
+
+        blast_src = temp_dir / "blast"
+        if blast_src.exists():
+            target_blast = db_dir / "blast"
+            if target_blast.exists():
+                shutil.rmtree(target_blast)
+            shutil.copytree(blast_src, target_blast)
+            print(f"Copied BLAST database to {target_blast}")
+
+        removed = 0
+        for item in target_pubmlst.iterdir():
+            if item.is_dir() and item.name != DEFAULT_SCHEME:
+                shutil.rmtree(item)
+                removed += 1
+                print(f"Removed scheme: {item.name}")
+        print(f"Removed {removed} non-ECC schemes." if removed else "No extra schemes to remove.")
+
+        rebuild_script = script_dir.parent / "scripts" / "mlst-make_blast_db"
+        if rebuild_script.exists():
+            print("Rebuilding BLAST database...")
+            rebuild_env = os.environ.copy()
+            rebuild_env["MLST_DATADIR"] = str(db_dir)
+            try:
+                subprocess.run(
+                    ["perl", str(rebuild_script)],
+                    check=True,
+                    cwd=str(script_dir.parent),
+                    env=rebuild_env,
+                )
+                print("BLAST database rebuilt successfully.")
+            except subprocess.CalledProcessError as e:
+                print(f"BLAST rebuild failed ({e}); the mlstdb download already")
+                print("produced a blast/ directory, so analysis can still proceed.")
+        else:
+            print(f"mlst-make_blast_db not found at {rebuild_script}")
+            print("The mlstdb download already produced a blast/ directory;")
+            print("rebuild manually if you see errors.")
+
+        print(f"MLST database updated and pruned to '{DEFAULT_SCHEME}' in {db_dir}")
+        return True
+
+    except Exception as e:
+        print(f"Update failed: {e}")
+        return False
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        print(f"Removed temporary directory: {temp_dir}")
+
+
 def main():
-    parser = argparse.ArgumentParser(description='EnteroScope Modular MLST Analyzer (E. cloacae complex)')
-    parser.add_argument('-i', '--input', required=True, help='Input FASTA file or directory (supports wildcards)')
-    parser.add_argument('-o', '--output-dir', required=True, help='Output directory')
-    parser.add_argument('-db', '--database-dir', required=True, help='Database directory')
-    parser.add_argument('-sc', '--script-dir', required=True, help='Script directory (contains mlst binary)')
-    parser.add_argument('-s', '--scheme', default='ecloacae', help='MLST scheme (default: ecloacae)')
-    parser.add_argument('--batch', action='store_true', help='Process multiple files')
-    
+    """Command-line entry point."""
+    parser = argparse.ArgumentParser(description="Enteroscope Modular MLST Analyzer")
+    parser.add_argument("-i", "--input", help="Input FASTA file or directory (supports wildcards)")
+    parser.add_argument("-o", "--output-dir", help="Output directory")
+    parser.add_argument("-db", "--database-dir", required=True, help="Database directory")
+    parser.add_argument("-sc", "--script-dir", required=True, help="Script directory (contains mlst binary)")
+    parser.add_argument("-s", "--scheme", default=DEFAULT_SCHEME, help=f"MLST scheme (default: {DEFAULT_SCHEME})")
+    parser.add_argument("--batch", action="store_true", help="Process multiple files")
+    parser.add_argument("--update-db", action="store_true", help="Update the ECC MLST database and exit")
+
     args = parser.parse_args()
-    
-    analyzer = ModularMLSTAnalyzer(
-        database_dir=Path(args.database_dir),
-        script_dir=Path(args.script_dir)
-    )
-    
+
+    db_dir = Path(args.database_dir)
+    script_dir = Path(args.script_dir)
+
+    if args.update_db:
+        success = update_mlst_database(db_dir, script_dir)
+        sys.exit(0 if success else 1)
+
+    if not args.input or not args.output_dir:
+        parser.error("When not using --update-db, -i and -o are required.")
+
+    analyzer = EnteroscopeMLSTAnalyzer(db_dir, script_dir)
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
-    
+
     if args.batch:
         results = analyzer.run_mlst_batch(args.input, output_dir, args.scheme)
-        print(f"🎉 Batch MLST completed! Processed {len(results)} samples")
+        print(f"Batch MLST completed. Processed {len(results)} samples")
     else:
         input_file = Path(args.input)
         if input_file.exists():
             result = analyzer.run_mlst_single(input_file, output_dir, args.scheme)
-            print(f"🎉 MLST completed for {input_file.name}: ST{result.get('st', 'ND')}")
+            print(f"MLST completed for {input_file.name}: {analyzer._st_display(result)}")
         else:
-            print(f"❌ Input file not found: {args.input}")
+            print(f"Input file not found: {args.input}")
+
 
 if __name__ == "__main__":
     main()
