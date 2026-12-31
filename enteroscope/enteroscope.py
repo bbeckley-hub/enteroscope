@@ -1456,107 +1456,134 @@ class EnteroScopeOrchestrator:
         self.print_info(f"Updating MLST from PubMLST → {db_dir}")
         return _update(db_dir, script_dir)
 
+    @staticmethod
+    def _mge_db_has_data(db_dir: Optional[Path]) -> bool:
+        """Return True if the directory contains the beatrix DIAMOND index."""
+        if db_dir is None or not db_dir.exists():
+            return False
+        candidates = [
+            db_dir / "beatrix-1-6_v1_all" / "mobileOG-db-beatrix-1.6.dmnd",
+            db_dir / "mobileOG-db-beatrix-1.6.dmnd",
+            db_dir / "beatrix-1-6_v1_all.dmnd",
+        ]
+        return any(c.exists() for c in candidates)
     def pull_mge_database(self) -> bool:
-        """Download/refresh the mobileOG-db (Beatrix).
+        """Download the mobileOG-db payload from the GitHub release.
 
-        Checks if the DB is already installed before downloading. Avoids
-        spurious network errors when the DB is present.
+        Docker/Singularity users do not need this — the data is baked
+        into the image and get_mge_db_dir() finds it there automatically.
+        Conda/source users run `enteroscope --pull-mge-db` once after
+        install.
+
+        Downloads a version-pinned release asset:
+            https://github.com/bbeckley-hub/enteroscope/releases/download/
+                v{__version__}/enteroscope-mge-data-v{__version__}.zip
+        Override with $ENTEROSCOPE_MGE_PULL_URL.
         """
+        # ---- Skip download if DB already present ----
         module_path = self.get_module_path("mge_module")
-
-        # ---- Check if DB already exists ----
         candidates = [module_path / "mobileOG-db",
                       self._get_user_local_module("mge_module") / "mobileOG-db"]
         for db_path in candidates:
-            if db_path.exists() and any(db_path.iterdir()):
+            if self._mge_db_has_data(db_path):
                 self.print_info(f"MGE database already present: {db_path}")
                 self.print_info(
-                    "No download needed. Run `enteroscope --pull-mge-db` "
-                    "only for a fresh install, or remove the folder above "
-                    "to force redownload."
+                    "No download needed. Remove the folder above to force "
+                    "redownload."
                 )
                 return True
 
-        # ---- Determine target ----
-        if os.access(module_path, os.W_OK):
-            target = module_path
-            self.print_info(f"Writing MGE DB into writable module dir: {target}")
+        # ---- Determine target root ----
+        if module_path.exists() and os.access(module_path, os.W_OK):
+            target_root = module_path
+            self.print_info(f"Using writable module directory: {target_root}")
         else:
-            target = self._get_user_local_module("mge_module")
-            target.mkdir(parents=True, exist_ok=True)
-            self.print_info(f"System module read-only; using user-local: {target}")
+            target_root = self._get_user_local_module("mge_module")
+            target_root.mkdir(parents=True, exist_ok=True)
+            self.print_info(
+                f"Module dir is read-only; using user-local path: {target_root}"
+            )
 
-        # ---- Try multiple URLs ----
-        urls = [
-            os.environ.get("ENTEROSCOPE_MGE_REPO_URL"),
-            "https://github.com/clb21565/mobileOG-db/archive/refs/heads/master.zip",
-            "https://github.com/clb21565/mobileOG-db/archive/refs/heads/main.zip",
-        ]
-        urls = [u for u in urls if u]  # drop None
-
-        zip_file = Path(tempfile.mktemp(suffix=".zip"))
+        # ---- Version-pinned GitHub release asset URL ----
+        repo_url = os.environ.get(
+            "ENTEROSCOPE_MGE_PULL_URL",
+            f"https://github.com/bbeckley-hub/enteroscope/releases/download/"
+            f"v{__version__}/enteroscope-mge-data-v{__version__}.zip",
+        )
+        temp_zip = Path(tempfile.mktemp(suffix=".zip"))
         extract_dir = None
-        downloaded_from = None
 
         try:
-            last_err = None
-            for url in urls:
-                self.print_info(f"Trying: {url}")
-                try:
-                    urllib.request.urlretrieve(url, zip_file)
-                    downloaded_from = url
-                    self.print_success(f"Downloaded from {url}")
-                    break
-                except Exception as e:
-                    last_err = e
-                    self.print_warning(f"Download failed: {e}")
-
-            if not downloaded_from:
-                self.print_error(f"All MGE DB URLs failed. Last error: {last_err}")
-                self.print_info(
-                    "If this is a 'Temporary failure in name resolution' "
-                    "error, check your internet connection or DNS."
-                )
-                return False
+            self.print_info(f"Downloading mobileOG-db from {repo_url}")
+            self.print_info(
+                "Payload is approximately 300 MB, may take a few minutes..."
+            )
+            urllib.request.urlretrieve(repo_url, temp_zip)
+            self.print_success("Download complete")
 
             extract_dir = Path(self._register_temp(
                 self._mkdtemp("enteroscope_mge_extract_")))
+            with zipfile.ZipFile(temp_zip, "r") as zip_ref:
+                zip_ref.extractall(extract_dir)
+            if self.logger:
+                self.logger.info(f"Extracted to {extract_dir}")
 
-            with zipfile.ZipFile(zip_file, 'r') as z:
-                z.extractall(extract_dir)
+            # ---- Find beatrix-1-6_v1_all in the archive ----
+            beatrix_dir = None
+            for root, dirs, _ in os.walk(extract_dir):
+                if "beatrix-1-6_v1_all" in dirs:
+                    beatrix_dir = Path(root) / "beatrix-1-6_v1_all"
+                    break
 
-            src_root = next(extract_dir.iterdir(), None)
-            if not src_root or not src_root.is_dir():
-                self.print_error("Could not find extracted repo root")
+            if beatrix_dir is None:
+                self.print_error(
+                    "Could not find 'beatrix-1-6_v1_all' directory in "
+                    "downloaded zip. Check the release asset contains "
+                    "mobileOG-db/beatrix-1-6_v1_all/."
+                )
                 return False
 
-            nested_candidates = list(src_root.glob("mobileOG-db-*"))
-            src_db = nested_candidates[0] if nested_candidates else src_root
-
-            dst_db = target / "mobileOG-db"
-            if dst_db.exists():
-                shutil.rmtree(dst_db)
-            shutil.copytree(src_db, dst_db)
-
-            active = self._resolve_mge_db_leaf(dst_db)
-            active_path = target / active
-            if not active_path.exists():
-                self.print_warning(
-                    f"Expected mobileOG-db subdir missing: {active_path}. "
-                    "Files in mobileOG-db/: "
-                    + ", ".join(p.name for p in dst_db.iterdir())
+            dmnd = beatrix_dir / "mobileOG-db-beatrix-1.6.dmnd"
+            if not dmnd.exists():
+                self.print_error(
+                    f"DIAMOND index missing from archive: {dmnd.name}"
                 )
+                return False
 
-            self.print_success(f"MGE DB → {dst_db}")
-            os.environ['ENTEROSCOPE_MGE_MODULE_PATH'] = str(target)
-            os.environ['ENTEROSCOPE_MGE_DB'] = str(dst_db)
+            # ---- Copy into target ----
+            target_beatrix = target_root / "mobileOG-db" / "beatrix-1-6_v1_all"
+            if target_beatrix.exists():
+                shutil.rmtree(target_beatrix)
+            target_beatrix.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(beatrix_dir, target_beatrix)
+
+            # ---- Verify install ----
+            dmnd_target = target_beatrix / "mobileOG-db-beatrix-1.6.dmnd"
+            if not dmnd_target.exists():
+                self.print_error(
+                    f"Install verification failed: {dmnd_target} not present"
+                )
+                return False
+
+            size_mb = dmnd_target.stat().st_size / (1024 * 1024)
+            self.print_success(
+                f"mobileOG-db installed to {target_root / 'mobileOG-db'} "
+                f"(DIAMOND index: {size_mb:.0f} MB)"
+            )
+
+            os.environ["ENTEROSCOPE_MGE_DB"] = str(target_root / "mobileOG-db")
+            os.environ["ENTEROSCOPE_MGE_MODULE_PATH"] = str(target_root)
             return True
+
         except Exception as e:
-            self.print_error(f"MGE DB pull failed: {e}")
+            self.print_error(f"Failed to download/extract mobileOG-db: {e}")
+            if self.logger:
+                self.logger.error(traceback.format_exc())
             return False
         finally:
-            zip_file.unlink(missing_ok=True)
-            if extract_dir:
+            if temp_zip.exists():
+                temp_zip.unlink()
+            if extract_dir and extract_dir.exists():
                 shutil.rmtree(extract_dir, ignore_errors=True)
 
     # ---------------------------------------------------------------
