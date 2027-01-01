@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ENTEROSCOPE - FASTA QC Summary Report</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { background: #f8fafc; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; color: #18181b; padding: 20px; min-height: 100vh; }
+        .container { max-width: 1800px; margin: 0 auto; }
+        .header { background: #0f172a; color: #ffffff; padding: 25px; border-radius: 8px; border-bottom: 4px solid #0f766e; text-align: center; margin-bottom: 25px; }
+        .header h1 { font-size: 28px; letter-spacing: 3px; }
+        .header p { color: #d4d4d8; margin-top: 6px; font-size: 14px; }
+        .quote-container { background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.15); padding: 15px 20px; border-radius: 8px; margin-top: 15px; text-align: center; min-height: 70px; display: flex; flex-direction: column; justify-content: center; transition: opacity 0.5s ease-in-out; }
+        .quote-text { font-size: 15px; font-style: italic; color: #ffffff; margin-bottom: 6px; }
+        .quote-author { font-size: 12px; color: #5eead4; font-weight: bold; }
+        .report-section { background: #ffffff; color: #18181b; padding: 25px; border-radius: 8px; margin-bottom: 20px; border: 1px solid #e4e4e7; }
+        .report-section h2 { color: #0f172a; border-bottom: 2px solid #0f766e; padding-bottom: 8px; margin-bottom: 18px; font-size: 20px; }
+        .summary-table { width: 100%; border-collapse: collapse; margin-top: 20px; font-size: 12px; }
+        .summary-table th { background: #0f172a; color: #ffffff; padding: 12px; text-align: left; font-weight: bold; }
+        .summary-table td { padding: 10px; border-bottom: 1px solid #e4e4e7; }
+        .summary-table tr:nth-child(even) { background-color: #fafafa; }
+        .summary-table tr:hover { background-color: #f4f4f5; }
+        .stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 15px; margin-bottom: 20px; }
+        .stat-card { background: #ffffff; color: #18181b; border: 1px solid #e4e4e7; border-top: 3px solid #0f766e; padding: 15px; border-radius: 6px; text-align: center; }
+        .stat-value { font-size: 24px; font-weight: bold; margin-bottom: 5px; }
+        .stat-label { font-size: 12px; color: #52525b; }
+        .footer { text-align: center; margin-top: 30px; padding: 20px; background: #0f172a; color: #d4d4d8; border-radius: 8px; border-bottom: 4px solid #0f766e; font-size: 13px; }
+        .footer strong { color: #ffffff; }
+        .table-container { overflow-x: auto; margin: 20px 0; max-height: 600px; overflow-y: auto; }
+        @media (max-width: 768px) { .summary-table { font-size: 11px; } }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>ENTEROSCOPE</h1>
+            <p>FASTA QC Summary Report - Enterobacter cloacae complex</p>
+            <div class="quote-container" id="quoteContainer">
+                <div class="quote-text" id="quoteText"></div>
+                <div class="quote-author" id="quoteAuthor"></div>
+            </div>
+        </div>
+
+        <div class="report-section">
+            <h2>FASTA QC Summary - All Samples</h2>
+
+            <div class="stats-grid">
+                <div class="stat-card"><div class="stat-value">2</div><div class="stat-label">SAMPLES PROCESSED</div></div>
+                <div class="stat-card"><div class="stat-value">9</div><div class="stat-label">TOTAL SEQUENCES</div></div>
+                <div class="stat-card"><div class="stat-value">10,973,763</div><div class="stat-label">TOTAL BASES</div></div>
+                <div class="stat-card"><div class="stat-value">2</div><div class="stat-label">TOTAL WARNINGS</div></div>
+            </div>
+
+            <h3>Enterobacter cloacae complex Analysis Statistics</h3>
+            <p><strong>Analysis Date:</strong> 2026-12-30 17:44:30</p>
+            <p><strong>Tool Version:</strong> 1.2.0</p>
+            <p><strong>Biopython Version:</strong> 1.87</p>
+        </div>
+
+        
+
+        <div class="report-section">
+            <h2>Detailed FASTA QC Results + Species Check</h2>
+            <p style="color: #52525b; margin-bottom: 15px;">
+                Species column shows the best fastANI match and ECC confirmation
+                (Yes / NA when the check was unavailable). Samples that explicitly
+                failed the species check are not listed here.
+            </p>
+
+            <div class="table-container">
+                <table class="summary-table" id="qc-summary-table">
+                    <thead>
+                        <tr>
+                            <th>Filename</th><th>Total Sequences</th><th>Total Length</th><th>Total Bases</th>
+                            <th>GC Content (%)</th><th>AT Content (%)</th><th>N50</th><th>N75</th><th>N90</th>
+                            <th>Median Length</th><th>Mean Length</th><th>Longest Sequence</th><th>Shortest Sequence</th>
+                            <th>Ambiguous Bases (%)</th><th>Sequences with Ns</th><th>Max N-run</th>
+                            <th>Homopolymers</th><th>Max Homopolymer</th><th>Duplicate Sequences</th>
+                            <th>Short Sequences (&lt;100 bp)</th><th>Long Sequences (&gt;1M bp)</th>
+                            <th>File Size (MB)</th><th>Warnings</th>
+                            <th>ANI (%)</th><th>Species</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        
+                        <tr>
+                            <td><strong>GCA_015910345.1.fna</strong></td>
+                            <td>7</td>
+                            <td>5,639,918</td>
+                            <td>5,639,918</td>
+                            <td>54.5</td>
+                            <td>45.5</td>
+                            <td>5,112,512</td>
+                            <td>5,112,512</td>
+                            <td>5,112,512</td>
+                            <td>55,421</td>
+                            <td>805703</td>
+                            <td>5,112,512</td>
+                            <td>2,746</td>
+                            <td>0.00</td>
+                            <td>0</td>
+                            <td>0</td>
+                            <td>21,174</td>
+                            <td>10</td>
+                            <td>0</td>
+                            <td>0</td>
+                            <td>1</td>
+                            <td>5.45</td>
+                            <td><span style="display: inline-block; padding: 2px 8px; border-radius: 12px; font-size: 11px; font-weight: bold; background: #fef3c7; color: #b45309;">1</span></td>
+                            <td>95.02%</td>
+                            <td>Enterobacter Hormaechei - ECC confirmed: Yes</td>
+                        </tr>
+
+                        <tr>
+                            <td><strong>GCA_058354775.1.fna</strong></td>
+                            <td>2</td>
+                            <td>5,333,845</td>
+                            <td>5,333,845</td>
+                            <td>54.6</td>
+                            <td>45.4</td>
+                            <td>5,299,163</td>
+                            <td>5,299,163</td>
+                            <td>5,299,163</td>
+                            <td>2,666,922.5</td>
+                            <td>2666922</td>
+                            <td>5,299,163</td>
+                            <td>34,682</td>
+                            <td>0.00</td>
+                            <td>0</td>
+                            <td>0</td>
+                            <td>20,121</td>
+                            <td>10</td>
+                            <td>0</td>
+                            <td>0</td>
+                            <td>1</td>
+                            <td>5.15</td>
+                            <td><span style="display: inline-block; padding: 2px 8px; border-radius: 12px; font-size: 11px; font-weight: bold; background: #fef3c7; color: #b45309;">1</span></td>
+                            <td>98.43%</td>
+                            <td>Enterobacter Cloacae - ECC confirmed: Yes</td>
+                        </tr>
+
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <div class="footer">
+            <p><strong>ENTEROSCOPE</strong> - FASTA QC Summary Report (with fastANI species confirmation)</p>
+            <p>Generated: 2026-12-30 17:45:34</p>
+            <p>Author: Brown Beckley | University of Ghana Medical School - Department of Medical Biochemistry</p>
+            <p>GitHub: <a href="https://github.com/bbeckley-hub" style="color: #5eead4; text-decoration: none; font-weight: bold;">bbeckley-hub</a></p>
+        </div>
+    </div>
+    <script>
+        const quotes = [
+            {"text": "The important thing is not to stop questioning. Curiosity has its own reason for existing.", "author": "Albert Einstein"},
+            {"text": "Science is not only a disciple of reason but also one of romance and passion.", "author": "Stephen Hawking"},
+            {"text": "Somewhere, something incredible is waiting to be known.", "author": "Carl Sagan"},
+            {"text": "The good thing about science is that it's true whether or not you believe in it.", "author": "Neil deGrasse Tyson"},
+            {"text": "In science, there are no shortcuts to truth.", "author": "Karl Popper"},
+            {"text": "Science knows no country, because knowledge belongs to humanity.", "author": "Louis Pasteur"},
+            {"text": "Nothing in life is to be feared, it is only to be understood.", "author": "Marie Curie"},
+            {"text": "Research is what I'm doing when I don't know what I'm doing.", "author": "Wernher von Braun"},
+            {"text": "The science of today is the technology of tomorrow.", "author": "Edward Teller"}
+        ];
+        const quoteContainer = document.getElementById('quoteContainer');
+        const quoteText = document.getElementById('quoteText');
+        const quoteAuthor = document.getElementById('quoteAuthor');
+        function showQuote(quote) {
+            quoteText.textContent = '"' + quote.text + '"';
+            quoteAuthor.textContent = '— ' + quote.author;
+        }
+        function randomQuote() { return quotes[Math.floor(Math.random() * quotes.length)]; }
+        function rotateQuote() {
+            quoteContainer.style.opacity = '0';
+            setTimeout(() => {
+                showQuote(randomQuote());
+                quoteContainer.style.opacity = '1';
+            }, 500);
+        }
+        showQuote(randomQuote());
+        setInterval(rotateQuote, 10000);
+    </script>
+</body>
+</html>

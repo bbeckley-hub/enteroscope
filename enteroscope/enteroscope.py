@@ -5,7 +5,7 @@ EnteroScope — Unified Orchestrator for Enterobacter cloacae complex Analysis
 Author:  Brown Beckley <brownbeckley94@gmail.com>
 GitHub:  bbeckley-hub
 Affiliation: University of Ghana Medical School - Department of Medical Biochemistry
-Version: 1.0.0
+Version: 1.2.0
 
 Modules (under modules/):
   qc_module           — FASTA QC + fastANI species confirmation
@@ -105,7 +105,7 @@ SUMMARY_WHITELIST = {
         'hsp60_contigs.tsv',
     ],
     'amrfinder_results': [
-        'amrfinder_summary.*',
+        'amrfinder_summary*',
         'amrfinder_statistics_summary.tsv',
         'amrfinder_master_summary.json',
         'mutation_summary.*',

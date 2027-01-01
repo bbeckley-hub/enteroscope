@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ENTEROSCOPE - hsp60 Summary Report</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { background: #f8fafc; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; color: #18181b; padding: 20px; min-height: 100vh; }
+        .container { max-width: 1800px; margin: 0 auto; }
+        .header { background: #0f172a; color: #ffffff; padding: 25px; border-radius: 8px; border-bottom: 4px solid #0f766e; text-align: center; margin-bottom: 25px; }
+        .header h1 { font-size: 28px; letter-spacing: 3px; }
+        .header p { color: #d4d4d8; margin-top: 6px; font-size: 14px; }
+        .quote-container { background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.15); padding: 15px 20px; border-radius: 8px; margin-top: 15px; text-align: center; min-height: 70px; display: flex; flex-direction: column; justify-content: center; transition: opacity 0.5s ease-in-out; }
+        .quote-text { font-size: 15px; font-style: italic; color: #ffffff; margin-bottom: 6px; }
+        .quote-author { font-size: 12px; color: #5eead4; font-weight: bold; }
+        .report-section { background: #ffffff; color: #18181b; padding: 25px; border-radius: 8px; margin-bottom: 20px; border: 1px solid #e4e4e7; }
+        .report-section h2 { color: #0f172a; border-bottom: 2px solid #0f766e; padding-bottom: 8px; margin-bottom: 18px; font-size: 20px; }
+        .summary-table { width: 100%; border-collapse: collapse; margin-top: 20px; font-size: 13px; }
+        .summary-table th { background: #0f172a; color: #ffffff; padding: 12px; text-align: left; font-weight: bold; }
+        .summary-table td { padding: 10px; border-bottom: 1px solid #e4e4e7; }
+        .summary-table tr:nth-child(even) { background-color: #fafafa; }
+        .summary-table tr:hover { background-color: #f1f5f9; }
+        .stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 15px; margin-bottom: 20px; }
+        .stat-card { background: #ffffff; color: #18181b; border: 1px solid #e4e4e7; border-top: 3px solid #0f766e; padding: 15px; border-radius: 6px; text-align: center; }
+        .stat-value { font-size: 24px; font-weight: bold; margin-bottom: 5px; }
+        .stat-label { font-size: 12px; color: #52525b; }
+        .footer { text-align: center; margin-top: 30px; padding: 20px; background: #0f172a; color: #d4d4d8; border-radius: 8px; border-bottom: 4px solid #0f766e; font-size: 13px; }
+        .footer strong { color: #ffffff; }
+        .table-container { overflow-x: auto; margin: 20px 0; }
+        @media (max-width: 768px) { .summary-table { font-size: 11px; } }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>ENTEROSCOPE</h1>
+            <p>hsp60 Summary Report - Enterobacter cloacae complex</p>
+            <div class="quote-container" id="quoteContainer">
+                <div class="quote-text" id="quoteText"></div>
+                <div class="quote-author" id="quoteAuthor"></div>
+            </div>
+        </div>
+
+        <div class="report-section">
+            <h2>hsp60 Summary - All Samples</h2>
+            <div class="stats-grid">
+                <div class="stat-card"><div class="stat-value">2</div><div class="stat-label">SAMPLES PROCESSED</div></div>
+                <div class="stat-card"><div class="stat-value">2</div><div class="stat-label">PASS</div></div>
+                <div class="stat-card"><div class="stat-value">0</div><div class="stat-label">REVIEW</div></div>
+                <div class="stat-card"><div class="stat-value">0</div><div class="stat-label">FAILED</div></div>
+                <div class="stat-card"><div class="stat-value">2</div><div class="stat-label">UNIQUE CLUSTERS</div></div>
+            </div>
+            <p><strong>Assignment rate (Pass):</strong> 100.0%</p>
+            <p><strong>Status tiers:</strong> Pass &gt;= 95.0% identity;
+            Review = 90.0-95.0%; Failed = no significant hit.</p>
+            <p><strong>Analysis date:</strong> 2026-12-30 17:44:37</p>
+        </div>
+
+        <div class="report-section">
+            <h2>Detailed hsp60 Results by Sample</h2>
+            <div class="table-container">
+                <table class="summary-table">
+                    <thead>
+                        <tr>
+                            <th>Sample</th><th>Status</th><th>Cluster</th>
+                            <th>Sutton et al.</th><th>Wu et al.</th>
+                            <th>% Identity</th><th>Assembly</th><th>Contigs</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+
+                        <tr>
+                            <td><strong>GCA_015910345.1</strong></td>
+                            <td style="color: #15803d; font-weight: bold;">Pass</td>
+                            <td>Cluster_VIII</td>
+                            <td>Enterobacter hormaechei subsp steigerwaltii Clade B</td>
+                            <td>Enterobacter xiangfangensis</td>
+                            <td>100.00</td>
+                            <td>GCA000724505.1</td>
+                            <td>7</td>
+                        </tr>
+
+                        <tr>
+                            <td><strong>GCA_058354775.1</strong></td>
+                            <td style="color: #15803d; font-weight: bold;">Pass</td>
+                            <td>Cluster_XI</td>
+                            <td>Enterobacter cloacae subsp cloacae Clade G</td>
+                            <td>Enterobacter cloacae</td>
+                            <td>100.00</td>
+                            <td>GCA000966095.1</td>
+                            <td>2</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <div class="footer">
+            <p><strong>ENTEROSCOPE</strong> - hsp60 Summary Report</p>
+            <p>Generated: 2026-12-30 17:44:37</p>
+            <p>Author: Brown Beckley | University of Ghana Medical School - Department of Medical Biochemistry</p>
+            <p>GitHub: <a href="https://github.com/bbeckley-hub" style="color: #5eead4; text-decoration: none; font-weight: bold;">bbeckley-hub</a></p>
+        </div>
+    </div>
+
+    <script>
+        const quotes = [
+            {"text": "The important thing is not to stop questioning. Curiosity has its own reason for existing.", "author": "Albert Einstein"},
+            {"text": "Science is not only a disciple of reason but also one of romance and passion.", "author": "Stephen Hawking"},
+            {"text": "Somewhere, something incredible is waiting to be known.", "author": "Carl Sagan"},
+            {"text": "The good thing about science is that it's true whether or not you believe in it.", "author": "Neil deGrasse Tyson"},
+            {"text": "In science, there are no shortcuts to truth.", "author": "Karl Popper"},
+            {"text": "Science knows no country, because knowledge belongs to humanity.", "author": "Louis Pasteur"},
+            {"text": "Nothing in life is to be feared, it is only to be understood.", "author": "Marie Curie"},
+            {"text": "Research is what I'm doing when I don't know what I'm doing.", "author": "Wernher von Braun"},
+            {"text": "The science of today is the technology of tomorrow.", "author": "Edward Teller"}
+        ];
+        const quoteContainer = document.getElementById('quoteContainer');
+        const quoteText = document.getElementById('quoteText');
+        const quoteAuthor = document.getElementById('quoteAuthor');
+        function showQuote(quote) {
+            quoteText.textContent = '"' + quote.text + '"';
+            quoteAuthor.textContent = '— ' + quote.author;
+        }
+        function randomQuote() { return quotes[Math.floor(Math.random() * quotes.length)]; }
+        function rotateQuote() {
+            quoteContainer.style.opacity = '0';
+            setTimeout(() => {
+                showQuote(randomQuote());
+                quoteContainer.style.opacity = '1';
+            }, 500);
+        }
+        showQuote(randomQuote());
+        setInterval(rotateQuote, 10000);
+    </script>
+</body>
+</html>
